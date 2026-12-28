@@ -116,7 +116,7 @@ jobs:
             echo "${HOME}/.cargo/bin" >> "${GITHUB_PATH}"
             export PATH="${HOME}/.cargo/bin:${PATH}"
           fi
-          rustup toolchain install "${TOOLCHAIN}" --profile minimal --component llvm-tools-preview rust-src
+          rustup toolchain install "${TOOLCHAIN}" --profile minimal --component llvm-tools-preview --component rust-src
           rustup default "${TOOLCHAIN}"
           rustup target add "${TARGET_TRIPLE}"
           rustc --version --verbose
