@@ -39,7 +39,10 @@ jobs:
     steps:
       - name: "Stage 0 · Checkout repository"
         uses: actions/checkout@v4
-
+        with:
+          ref: main
+          fetch-depth: 0
+          
       - name: "Stage 0.1 · Host kernel, CPU, memory & disk telemetry"
         shell: bash
         run: |
