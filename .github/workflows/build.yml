@@ -37,11 +37,17 @@ jobs:
     timeout-minutes: 60
 
     steps:
-      - name: "Stage 0 · Checkout repository"
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          fetch-depth: 0
+      - name: "Stage 0 · Checkout repository (SHA-256 git init + fetch)"
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init --object-format=sha256
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          git fetch --depth=1 origin main
+          git checkout --force FETCH_HEAD
+          git log -1 --oneline
           
       - name: "Stage 0.1 · Host kernel, CPU, memory & disk telemetry"
         shell: bash
