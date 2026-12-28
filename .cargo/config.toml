@@ -2,8 +2,8 @@
 target = "x86_64-unknown-linux-gnu"
 
 [target.x86_64-unknown-linux-gnu]
+linker = "gcc"
 rustflags = [
-    "-C", "linker-flavor=ld.lld",
     "-C", "target-cpu=generic",
     "-C", "force-frame-pointers=no",
     "-C", "force-unwind-tables=no",
@@ -17,13 +17,12 @@ rustflags = [
     "-Z", "inline-mir-hint-threshold=200",
     "-Z", "cross-crate-inline-threshold=1000",
     "-Z", "share-generics=no",
-    "-C", "link-arg=--gc-sections",
-    "-C", "link-arg=--icf=all",
-    "-C", "link-arg=-O3",
-    "-C", "link-arg=--as-needed",
-    "-C", "link-arg=-z",
-    "-C", "link-arg=combreloc",
-    "-C", "link-arg=-z",
-    "-C", "link-arg=pack-relative-relocs",
-    "-C", "link-arg=--sort-section=alignment",
+    "-C", "link-arg=-fuse-ld=lld",
+    "-C", "link-arg=-Wl,--gc-sections",
+    "-C", "link-arg=-Wl,--icf=all",
+    "-C", "link-arg=-Wl,-O3",
+    "-C", "link-arg=-Wl,--as-needed",
+    "-C", "link-arg=-Wl,-z,combreloc",
+    "-C", "link-arg=-Wl,-z,pack-relative-relocs",
+    "-C", "link-arg=-Wl,--sort-section=alignment",
 ]
