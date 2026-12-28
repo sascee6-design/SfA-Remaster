@@ -29,7 +29,10 @@ env:
   OUT_DIR: dist
   PKG_BIN: blackscreen-remaster30-linux-x86_64.tar.gz
   PKG_SRC: blackscreen-remaster30-src.tar.gz
-
+  CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: gcc
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C target-cpu=generic -C force-frame-pointers=no -C force-unwind-tables=no -C llvm-args=-fp-contract=fast -C llvm-args=-enable-dfa-jump-thread -C llvm-args=-inline-threshold=1000 -Z location-detail=none -Z mir-opt-level=4 -Z inline-mir=yes -Z inline-mir-threshold=100 -Z inline-mir-hint-threshold=200 -Z cross-crate-inline-threshold=1000 -Z share-generics=no -C link-arg=-fuse-ld=lld -C link-arg=-Wl,--gc-sections -C link-arg=-Wl,--icf=all -C link-arg=-Wl,-O3 -C link-arg=-Wl,--as-needed -C link-arg=-Wl,-z,combreloc -C link-arg=-Wl,-z,pack-relative-relocs -C link-arg=-Wl,--sort-section=alignment"
+  
 jobs:
   build-and-verify:
     name: Low-Level Generic x86_64 Release Build
@@ -150,7 +153,7 @@ jobs:
           ! grep -rn 'bevy_ui' Cargo.toml Crates/ src/
           grep -q 'version = "0.30.0"' Cargo.toml
           grep -q 'version = "0.30.0"' Crates/Subsystem-for-Arxumbra/Cargo.toml
-          grep -q 'target-cpu=generic' .cargo/config.toml
+          echo "${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS}" | grep -q 'target-cpu=generic'
           grep -q 'anisotropy_clamp: 16' Crates/Subsystem-for-Arxumbra/src/application.rs
           for tex in bg_black panel icon_2k title divider button btn_home btn_modules; do
             test -s "assets/${tex}_bc7_z22.ktx2"
@@ -229,7 +232,10 @@ jobs:
           env.pop("WAYLAND_DISPLAY", None)
           env["DISPLAY"] = ":99"
           env["XDG_RUNTIME_DIR"] = XDG
-          env["VK_ICD_FILENAMES"] = "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json"
+          for icd in ["/usr/share/vulkan/icd.d/lvp_icd.x86_64.json", "/usr/share/vulkan/icd.d/lvp_icd.json"]:
+              if os.path.exists(icd):
+                  env["VK_ICD_FILENAMES"] = icd
+                  break
           env["LIBGL_ALWAYS_SOFTWARE"] = "1"
 
           stderr_path = "/tmp/r30_ci_stderr.log"
@@ -253,6 +259,11 @@ jobs:
                   except OSError:
                       pass
               time.sleep(0.005)
+          if lat is None:
+              stderr_f.flush()
+              rc = app.poll()
+              with open(stderr_path, "r", errors="replace") as sf:
+                  print(f"APP_RC={rc}\nSTDERR:\n{sf.read()[:2000]}")
           assert lat is not None, "Wayland socket failed to bind"
           print(f"TEST_SOCKET_LATENCY: {lat:.2f} ms")
 
