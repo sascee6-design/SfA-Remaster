@@ -1,0 +1,326 @@
+name: Arxumbra-v0.30.0-LowLevel-Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_live_smoke_test:
+        description: "Run headless Xvfb + Lavapipe live smoke test"
+        type: boolean
+        default: true
+      verify_ktx2_headers:
+        description: "Download Khronos KTX-Software v4.4.2 and verify all KTX2 headers"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arxumbra-release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEBIAN_FRONTEND: noninteractive
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "0"
+  TARGET_TRIPLE: x86_64-unknown-linux-gnu
+  TOOLCHAIN: nightly
+  KTX_VERSION: "4.4.2"
+  OUT_DIR: dist
+  PKG_BIN: blackscreen-remaster30-linux-x86_64.tar.gz
+  PKG_SRC: blackscreen-remaster30-src.tar.gz
+
+jobs:
+  build-and-verify:
+    name: Low-Level Generic x86_64 Release Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: "Stage 0 · Checkout repository"
+        uses: actions/checkout@v4
+
+      - name: "Stage 0.1 · Host kernel, CPU, memory & disk telemetry"
+        shell: bash
+        run: |
+          set -euo pipefail
+          uname -a
+          nproc --all
+          lscpu | head -n 24 || true
+          free -h
+          df -h /
+
+      - name: "Stage 1 · Full system update & upgrade (apt-get full-upgrade)"
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get dist-upgrade -y --no-install-recommends
+          sudo apt-get full-upgrade -y --no-install-recommends
+          sudo apt-get autoremove -y --purge
+
+      - name: "Stage 2 · Install low-level LLVM, Wayland, X11, Vulkan & verification stack"
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates \
+            curl \
+            bzip2 \
+            tar \
+            xz-utils \
+            pkg-config \
+            gcc \
+            libc6-dev \
+            lld \
+            llvm \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libxcb-xkb-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libx11-dev \
+            libx11-xcb-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxrandr-dev \
+            libvulkan-dev \
+            mesa-vulkan-drivers \
+            libasound2-dev \
+            libudev-dev \
+            xvfb \
+            xdotool \
+            ffmpeg \
+            python3 \
+            python3-pil \
+            python3-numpy
+          sudo apt-get clean
+
+      - name: "Stage 3 · Install Rust Nightly toolchain + llvm-tools + rust-src"
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+            echo "${HOME}/.cargo/bin" >> "${GITHUB_PATH}"
+            export PATH="${HOME}/.cargo/bin:${PATH}"
+          fi
+          rustup toolchain install "${TOOLCHAIN}" --profile minimal --component llvm-tools-preview rust-src
+          rustup default "${TOOLCHAIN}"
+          rustup target add "${TARGET_TRIPLE}"
+          rustc --version --verbose
+          cargo --version
+          SYSROOT="$(rustc --print sysroot)"
+          LLVM_BIN="${SYSROOT}/lib/rustlib/${TARGET_TRIPLE}/bin"
+          echo "SYSROOT=${SYSROOT}" >> "${GITHUB_ENV}"
+          echo "LLVM_BIN=${LLVM_BIN}" >> "${GITHUB_ENV}"
+          ls -la "${LLVM_BIN}"
+
+      - name: "Stage 4 · Restore Cargo registry & build cache"
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-arxumbra-${{ env.TARGET_TRIPLE }}-v0.30.0-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-arxumbra-${{ env.TARGET_TRIPLE }}-
+
+      - name: "Stage 5 · Pre-flight architecture & asset hygiene audit"
+        shell: bash
+        run: |
+          set -euo pipefail
+          SH_COUNT=$(find . -maxdepth 4 -name '*.sh' -not -path './.git/*' | wc -l)
+          echo "SHELL_SCRIPT_COUNT=${SH_COUNT}"
+          test "${SH_COUNT}" -eq 0
+          ! grep -rn 'DefaultPlugins' src/ Crates/
+          ! grep -rn 'bevy_ui' Cargo.toml Crates/ src/
+          grep -q 'version = "0.30.0"' Cargo.toml
+          grep -q 'version = "0.30.0"' Crates/Subsystem-for-Arxumbra/Cargo.toml
+          grep -q 'target-cpu=generic' .cargo/config.toml
+          grep -q 'anisotropy_clamp: 16' Crates/Subsystem-for-Arxumbra/src/application.rs
+          for tex in bg_black panel icon_2k title divider button btn_home btn_modules; do
+            test -s "assets/${tex}_bc7_z22.ktx2"
+            ls -lh "assets/${tex}_bc7_z22.ktx2"
+          done
+
+      - name: "Stage 6 · Install Khronos KTX-Software v4.4.2 & verify BC7/Zstd22 mipmaps"
+        if: ${{ inputs.verify_ktx2_headers }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/ktx
+          curl -sSL "https://github.com/KhronosGroup/KTX-Software/releases/download/v${KTX_VERSION}/KTX-Software-${KTX_VERSION}-Linux-x86_64.tar.bz2" \
+            | tar -xjf - -C /tmp/ktx --strip-components=1
+          /tmp/ktx/bin/ktx --version
+          for tex in icon_2k title divider button btn_home btn_modules; do
+            INFO=$(/tmp/ktx/bin/ktx info "assets/${tex}_bc7_z22.ktx2")
+            echo "=== ${tex} ==="
+            echo "${INFO}" | grep -E "vkFormat|pixelWidth|pixelHeight|levelCount|supercompressionScheme"
+            echo "${INFO}" | grep -q "VK_FORMAT_BC7_SRGB_BLOCK"
+            echo "${INFO}" | grep -q "KTX_SS_ZSTD"
+            echo "${INFO}" | grep -q "levelCount: 12"
+          done
+
+      - name: "Stage 7 · Compile extreme low-level release binary (-C target-cpu=generic, fat LTO)"
+        shell: bash
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          cargo build \
+            --release \
+            --locked \
+            --target "${TARGET_TRIPLE}"
+          T1=$(date +%s)
+          echo "BUILD_SECONDS=$((T1 - T0))"
+
+      - name: "Stage 8 · Strip with llvm-strip & inspect ELF layout"
+        shell: bash
+        run: |
+          set -euo pipefail
+          RAW="target/${TARGET_TRIPLE}/release/blackscreen"
+          mkdir -p /tmp/arxumbra_bin
+          STRIPPED="/tmp/arxumbra_bin/blackscreen"
+          "${LLVM_BIN}/llvm-strip" --strip-all -o "${STRIPPED}" "${RAW}"
+          ls -lh "${RAW}" "${STRIPPED}"
+          "${LLVM_BIN}/llvm-size" "${STRIPPED}"
+          echo "=== Dynamic section (DT_NEEDED / DT_RELR / DT_RELA / DT_PLTREL) ==="
+          readelf -d "${STRIPPED}" | grep -E "NEEDED|RELRSZ|RELASZ|PLTRELSZ"
+          echo "=== ldd ==="
+          ldd "${STRIPPED}" || true
+          echo "=== ELF header ==="
+          "${LLVM_BIN}/llvm-readobj" --file-headers "${STRIPPED}" | head -n 30
+
+      - name: "Stage 9 · Headless Xvfb + Lavapipe live smoke verification"
+        if: ${{ inputs.run_live_smoke_test }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - << 'PY'
+          import os, shutil, socket, subprocess, time
+          import numpy as np
+          from PIL import Image
+
+          XDG = "/tmp/xdg_ci_r30"
+          shutil.rmtree(XDG, ignore_errors=True)
+          os.makedirs(XDG, mode=0o700, exist_ok=True)
+          os.makedirs("dist", exist_ok=True)
+
+          xvfb = subprocess.Popen(
+              ["Xvfb", ":99", "-screen", "0", "1920x1080x24", "-nolisten", "tcp"],
+              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+          )
+          time.sleep(0.8)
+
+          env = os.environ.copy()
+          env.pop("WAYLAND_DISPLAY", None)
+          env["DISPLAY"] = ":99"
+          env["XDG_RUNTIME_DIR"] = XDG
+          env["VK_ICD_FILENAMES"] = "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json"
+          env["LIBGL_ALWAYS_SOFTWARE"] = "1"
+
+          stderr_path = "/tmp/r30_ci_stderr.log"
+          stderr_f = open(stderr_path, "wb")
+          t0 = time.monotonic()
+          app = subprocess.Popen(
+              ["/tmp/arxumbra_bin/blackscreen"],
+              env=env, stdout=subprocess.DEVNULL, stderr=stderr_f,
+          )
+
+          sock = os.path.join(XDG, "Linux-Subsystem-for-Arxumbra")
+          lat = None
+          for _ in range(400):
+              if os.path.exists(sock):
+                  try:
+                      s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                      s.connect(sock)
+                      s.close()
+                      lat = (time.monotonic() - t0) * 1000.0
+                      break
+                  except OSError:
+                      pass
+              time.sleep(0.005)
+          assert lat is not None, "Wayland socket failed to bind"
+          print(f"TEST_SOCKET_LATENCY: {lat:.2f} ms")
+
+          def capture(path):
+              subprocess.run(
+                  ["ffmpeg", "-y", "-loglevel", "error", "-f", "x11grab", "-video_size", "1920x1080", "-i", ":99", "-frames:v", "1", path],
+                  check=True,
+              )
+              return np.array(Image.open(path).convert("RGB"))
+
+          time.sleep(5.0)
+          img = capture("dist/blackscreen_r30_live_xvfb.png")
+          if img[0:620, 0:440].mean() < 15.0:
+              subprocess.run(["xdotool", "key", "F1"], env=env, check=True)
+              time.sleep(2.0)
+              img = capture("dist/blackscreen_r30_live_xvfb.png")
+
+          panel_mean = img[0:620, 0:440].mean()
+          right_mean = img[:, 450:].mean()
+          print(f"TEST_PANEL_METRICS: panel_mean={panel_mean:.2f} right_mean={right_mean:.4f}")
+          assert right_mean < 1.0, f"Right content area must remain pure black, got {right_mean}"
+
+          # Short Escape tap must NOT exit
+          subprocess.run(["xdotool", "keydown", "Escape"], env=env, check=True)
+          time.sleep(0.3)
+          subprocess.run(["xdotool", "keyup", "Escape"], env=env, check=True)
+          time.sleep(1.0)
+          assert app.poll() is None, "Short Escape tap unexpectedly terminated process"
+          print("TEST5a_PASS")
+
+          # Continuous 7.0s Escape hold MUST exit with code 0
+          t_esc = time.monotonic()
+          subprocess.run(["xdotool", "keydown", "Escape"], env=env, check=True)
+          exit_code = None
+          while time.monotonic() - t_esc < 32.0:
+              rc = app.poll()
+              if rc is not None:
+                  exit_code = rc
+                  break
+              time.sleep(0.2)
+          subprocess.run(["xdotool", "keyup", "Escape"], env=env, check=False)
+          elapsed = time.monotonic() - t_esc
+          assert exit_code == 0, f"Expected exit_code=0, got {exit_code} after {elapsed:.2f}s"
+          print(f"TEST5b_PASS exit_code={exit_code} elapsed={elapsed:.2f}s")
+
+          stderr_f.close()
+          stderr_bytes = os.path.getsize(stderr_path)
+          print(f"STDERR_BYTES={stderr_bytes}")
+          assert stderr_bytes == 0, f"Unexpected stderr output ({stderr_bytes} B)"
+
+          xvfb.terminate()
+          xvfb.wait()
+          PY
+
+      - name: "Stage 10 · Package release tarballs & generate SHA256SUMS.txt"
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${OUT_DIR}"
+          tar -czf "${OUT_DIR}/${PKG_BIN}" -C /tmp/arxumbra_bin blackscreen
+          tar -czf "${OUT_DIR}/${PKG_SRC}" \
+            --exclude='./target' \
+            --exclude='./.git' \
+            --exclude='./dist' \
+            -C . .
+          (cd "${OUT_DIR}" && sha256sum *.tar.gz > SHA256SUMS.txt)
+          ls -lh "${OUT_DIR}"
+          cat "${OUT_DIR}/SHA256SUMS.txt"
+
+      - name: "Stage 11 · Upload release artifacts"
+        uses: actions/upload-artifact@v4
+        with:
+          name: arxumbra-v0.30.0-linux-x86_64
+          path: |
+            dist/blackscreen-remaster30-linux-x86_64.tar.gz
+            dist/blackscreen-remaster30-src.tar.gz
+            dist/SHA256SUMS.txt
+            dist/blackscreen_r30_live_xvfb.png
+          if-no-files-found: warn
+          retention-days: 30
