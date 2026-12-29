@@ -1,557 +1,327 @@
-use std::ffi::CString;
-use std::fs;
-use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::net::UnixListener;
-use std::path::Path;
-use std::sync::Arc;
-use std::thread::{self, JoinHandle};
+//! A minimal in-process Wayland server: it answers the handshake and releases buffers and frames.
 
-use smallvec::{smallvec, SmallVec};
+use std::ffi::{CStr, CString};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::unix::net::UnixListener;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::thread;
+
 use wayland_backend::protocol::{AllowNull, Argument, ArgumentType, Interface, Message, MessageDesc};
 use wayland_backend::rs::server::{
-    Backend, ClientData, ClientId, DisconnectReason, GlobalHandler, GlobalId, Handle,
-    ObjectData, ObjectId,
+    Backend, ClientData, ClientId, DisconnectReason, GlobalHandler, GlobalId, Handle, ObjectData,
+    ObjectId,
 };
+use wayland_backend::smallvec::{SmallVec, smallvec};
 
-use crate::ScenePack;
+use ArgumentType::{Array, Fd, Int, NewId, Uint};
+
+const STR: ArgumentType = ArgumentType::Str(AllowNull::No);
+const OBJECT: ArgumentType = ArgumentType::Object(AllowNull::No);
+const NULLABLE: ArgumentType = ArgumentType::Object(AllowNull::Yes);
+
+const fn msg(name: &'static str, signature: &'static [ArgumentType]) -> MessageDesc {
+    MessageDesc { name, signature, since: 1, is_destructor: false, child_interface: None, arg_interfaces: &[] }
+}
+
+const fn since(since: u32, message: MessageDesc) -> MessageDesc {
+    MessageDesc { since, ..message }
+}
+
+const fn dtor(name: &'static str) -> MessageDesc {
+    MessageDesc { is_destructor: true, ..msg(name, &[]) }
+}
+
+const fn ctor(name: &'static str, child: &'static Interface) -> MessageDesc {
+    MessageDesc { child_interface: Some(child), ..msg(name, &[NewId]) }
+}
+
+macro_rules! interfaces {
+    ($($id:ident = $name:literal $version:literal [$($request:expr),* $(,)?] [$($event:expr),* $(,)?];)*) => {$(
+        static $id: Interface = Interface {
+            name: $name,
+            version: $version,
+            requests: &[$($request),*],
+            events: &[$($event),*],
+            c_ptr: None,
+        };
+    )*};
+}
+
+interfaces! {
+    CALLBACK = "wl_callback" 1 [] [MessageDesc { is_destructor: true, ..msg("done", &[Uint]) }];
+    BUFFER = "wl_buffer" 1 [dtor("destroy")] [msg("release", &[])];
+    REGION = "wl_region" 1 [dtor("destroy"), msg("add", &[Int, Int, Int, Int]), msg("subtract", &[Int, Int, Int, Int])] [];
+    SURFACE = "wl_surface" 5 [
+        dtor("destroy"),
+        MessageDesc { arg_interfaces: &[&BUFFER], ..msg("attach", &[NULLABLE, Int, Int]) },
+        msg("damage", &[Int, Int, Int, Int]),
+        ctor("frame", &CALLBACK),
+        MessageDesc { arg_interfaces: &[&REGION], ..msg("set_opaque_region", &[NULLABLE]) },
+        MessageDesc { arg_interfaces: &[&REGION], ..msg("set_input_region", &[NULLABLE]) },
+        msg("commit", &[]),
+    ] [];
+    COMPOSITOR = "wl_compositor" 5 [ctor("create_surface", &SURFACE), ctor("create_region", &REGION)] [];
+    SHM_POOL = "wl_shm_pool" 1 [
+        MessageDesc { child_interface: Some(&BUFFER), ..msg("create_buffer", &[NewId, Int, Int, Int, Int, Uint]) },
+        dtor("destroy"),
+        msg("resize", &[Int]),
+    ] [];
+    SHM = "wl_shm" 1 [MessageDesc { child_interface: Some(&SHM_POOL), ..msg("create_pool", &[NewId, Fd, Int]) }] [msg("format", &[Uint])];
+    OUTPUT = "wl_output" 4 [since(3, dtor("release"))] [
+        msg("geometry", &[Int, Int, Int, Int, Int, STR, STR, Int]),
+        msg("mode", &[Uint, Int, Int, Int]),
+        since(2, msg("done", &[])),
+        since(2, msg("scale", &[Int])),
+        since(4, msg("name", &[STR])),
+        since(4, msg("description", &[STR])),
+    ];
+    POINTER = "wl_pointer" 7 [
+        MessageDesc { arg_interfaces: &[&SURFACE], ..msg("set_cursor", &[Uint, NULLABLE, Int, Int]) },
+        since(3, dtor("release")),
+    ] [];
+    KEYBOARD = "wl_keyboard" 7 [since(3, dtor("release"))] [];
+    TOUCH = "wl_touch" 7 [since(3, dtor("release"))] [];
+    SEAT = "wl_seat" 7 [
+        ctor("get_pointer", &POINTER),
+        ctor("get_keyboard", &KEYBOARD),
+        ctor("get_touch", &TOUCH),
+        since(5, dtor("release")),
+    ] [msg("capabilities", &[Uint]), since(2, msg("name", &[STR]))];
+    POSITIONER = "xdg_positioner" 4 [dtor("destroy")] [];
+    TOPLEVEL = "xdg_toplevel" 4 [dtor("destroy")] [msg("configure", &[Int, Int, Array])];
+    XDG_SURFACE = "xdg_surface" 4 [dtor("destroy"), ctor("get_toplevel", &TOPLEVEL)] [msg("configure", &[Uint])];
+    WM_BASE = "xdg_wm_base" 4 [
+        dtor("destroy"),
+        ctor("create_positioner", &POSITIONER),
+        MessageDesc { child_interface: Some(&XDG_SURFACE), arg_interfaces: &[&SURFACE], ..msg("get_xdg_surface", &[NewId, OBJECT]) },
+        msg("pong", &[Uint]),
+    ] [msg("ping", &[Uint])];
+}
+
+/// What an object does with requests; the discriminant indexes `State::objects`.
+#[derive(Clone, Copy)]
+enum Object {
+    Inert,
+    Compositor,
+    Surface,
+    Shm,
+    ShmPool,
+    Seat,
+    WmBase,
+    XdgSurface,
+}
+
+const OBJECTS: [Object; 8] = [
+    Object::Inert,
+    Object::Compositor,
+    Object::Surface,
+    Object::Shm,
+    Object::ShmPool,
+    Object::Seat,
+    Object::WmBase,
+    Object::XdgSurface,
+];
+
+#[derive(Clone, Copy)]
+enum Global {
+    Compositor,
+    Shm,
+    Output,
+    Seat,
+    WmBase,
+}
+
+struct State {
+    serial: u32,
+    width: i32,
+    height: i32,
+    refresh: i32,
+    make: CString,
+    buffers: Vec<ObjectId>,
+    callbacks: Vec<ObjectId>,
+    objects: [Arc<dyn ObjectData<State>>; 8],
+}
+
+impl State {
+    fn object(&self, object: Object) -> Arc<dyn ObjectData<State>> {
+        Arc::clone(&self.objects[object as usize])
+    }
+
+    fn next_serial(&mut self) -> u32 {
+        self.serial = self.serial.wrapping_add(1);
+        self.serial
+    }
+
+    /// Releases every attached buffer and completes every pending frame callback.
+    fn finish_frame(&mut self, handle: &Handle) {
+        for buffer in self.buffers.drain(..) {
+            send(handle, buffer, 0, smallvec![]);
+        }
+        if !self.callbacks.is_empty() {
+            let time = self.next_serial();
+            for callback in self.callbacks.drain(..) {
+                send(handle, callback, 0, smallvec![Argument::Uint(time)]);
+            }
+        }
+    }
+}
+
+type Arg = Argument<ObjectId, RawFd>;
+
+/// A failed send means the client is already gone, so there is nothing to report.
+fn send(handle: &Handle, sender_id: ObjectId, opcode: u16, args: SmallVec<[Arg; 4]>) {
+    let _ = handle.send_event(Message { sender_id, opcode, args });
+}
+
+fn text(value: &CStr) -> Arg {
+    Argument::Str(Some(Box::new(value.to_owned())))
+}
+
+impl ObjectData<State> for Object {
+    fn request(
+        self: Arc<Self>,
+        handle: &Handle,
+        state: &mut State,
+        _: ClientId,
+        message: Message<ObjectId, OwnedFd>,
+    ) -> Option<Arc<dyn ObjectData<State>>> {
+        match (*self, message.opcode, message.args.first()) {
+            (Object::Surface, 1, Some(Argument::Object(buffer))) => state.buffers.push(buffer.clone()),
+            (Object::Surface, 3, Some(Argument::NewId(callback))) => state.callbacks.push(callback.clone()),
+            (Object::Surface, 6, _) => state.finish_frame(handle),
+            (Object::XdgSurface, 1, Some(Argument::NewId(toplevel))) => {
+                let configure = smallvec![Argument::Int(state.width), Argument::Int(state.height), Argument::Array(Box::default())];
+                send(handle, toplevel.clone(), 0, configure);
+                let serial = state.next_serial();
+                send(handle, message.sender_id.clone(), 0, smallvec![Argument::Uint(serial)]);
+            }
+            _ => {}
+        }
+        // Every request that creates an object must hand back that object's behaviour.
+        message.args.iter().any(|a| matches!(a, Argument::NewId(_))).then(|| {
+            state.object(match (*self, message.opcode) {
+                (Object::Compositor, 0) => Object::Surface,
+                (Object::Shm, 0) => Object::ShmPool,
+                (Object::WmBase, 2) => Object::XdgSurface,
+                _ => Object::Inert,
+            })
+        })
+    }
+
+    fn destroyed(self: Arc<Self>, _: &Handle, _: &mut State, _: ClientId, _: ObjectId) {}
+}
+
+impl GlobalHandler<State> for Global {
+    fn bind(
+        self: Arc<Self>,
+        handle: &Handle,
+        state: &mut State,
+        _: ClientId,
+        _: GlobalId,
+        id: ObjectId,
+    ) -> Arc<dyn ObjectData<State>> {
+        let event = |opcode, args| send(handle, id.clone(), opcode, args);
+        state.object(match *self {
+            Global::Compositor => Object::Compositor,
+            Global::Shm => {
+                event(0, smallvec![Argument::Uint(0)]); // ARGB8888
+                event(0, smallvec![Argument::Uint(1)]); // XRGB8888
+                Object::Shm
+            }
+            Global::Output => {
+                use Argument::{Int, Uint};
+                event(0, smallvec![Int(0), Int(0), Int(600), Int(340), Int(0), text(&state.make), text(c"Virtual-0"), Int(0)]);
+                event(1, smallvec![Uint(3), Int(state.width), Int(state.height), Int(state.refresh)]);
+                event(3, smallvec![Int(1)]);
+                event(2, smallvec![]);
+                Object::Inert
+            }
+            Global::Seat => {
+                event(0, smallvec![Argument::Uint(3)]); // pointer | keyboard
+                event(1, smallvec![text(c"seat0")]);
+                Object::Seat
+            }
+            Global::WmBase => Object::WmBase,
+        })
+    }
+}
+
+struct Client;
+
+impl ClientData for Client {
+    fn initialized(&self, _: ClientId) {}
+    fn disconnected(&self, _: ClientId, _: DisconnectReason) {}
+}
 
 #[repr(C)]
-#[derive(Clone, Copy)]
 struct PollFd {
     fd: i32,
     events: i16,
     revents: i16,
 }
 
-const POLLIN: i16 = 0x001;
-
 unsafe extern "C" {
-    fn signal(sig: i32, handler: usize) -> usize;
-    fn poll(fds: *mut PollFd, nfds: usize, timeout: i32) -> i32;
+    fn signal(signum: i32, handler: usize) -> usize;
+    fn poll(fds: *mut PollFd, count: usize, timeout: i32) -> i32;
 }
 
-#[cold]
-fn ignore_signals() {
-    unsafe {
-        let _ = signal(1, 1);
-        let _ = signal(2, 1);
-        let _ = signal(3, 1);
-        let _ = signal(15, 1);
-        let _ = signal(20, 1);
-    }
-}
-
-static WL_CALLBACK_IF: Interface = Interface {
-    name: "wl_callback",
-    version: 1,
-    requests: &[],
-    events: &[MessageDesc {
-        name: "done",
-        signature: &[ArgumentType::Uint],
-        since: 1,
-        is_destructor: true,
-        child_interface: None,
-        arg_interfaces: &[],
-    }],
-    c_ptr: None,
-};
-
-static WL_SURFACE_IF: Interface = Interface {
-    name: "wl_surface",
-    version: 5,
-    requests: &[
-        MessageDesc { name: "destroy", signature: &[], since: 1, is_destructor: true, child_interface: None, arg_interfaces: &[] },
-        MessageDesc { name: "attach", signature: &[ArgumentType::Object(AllowNull::Yes), ArgumentType::Int, ArgumentType::Int], since: 1, is_destructor: false, child_interface: None, arg_interfaces: &[&WL_BUFFER_IF] },
-        MessageDesc { name: "damage", signature: &[ArgumentType::Int, ArgumentType::Int, ArgumentType::Int, ArgumentType::Int], since: 1, is_destructor: false, child_interface: None, arg_interfaces: &[] },
-        MessageDesc { name: "frame", signature: &[ArgumentType::NewId], since: 1, is_destructor: false, child_interface: Some(&WL_CALLBACK_IF), arg_interfaces: &[] },
-        MessageDesc { name: "set_opaque_region", signature: &[ArgumentType::Object(AllowNull::Yes)], since: 1, is_destructor: false, child_interface: None, arg_interfaces: &[&WL_REGION_IF] },
-        MessageDesc { name: "set_input_region", signature: &[ArgumentType::Object(AllowNull::Yes)], since: 1, is_destructor: false, child_interface: None, arg_interfaces: &[&WL_REGION_IF] },
-        MessageDesc { name: "commit", signature: &[], since: 1, is_destructor: false, child_interface: None, arg_interfaces: &[] },
-    ],
-    events: &[],
-    c_ptr: None,
-};
-
-static WL_REGION_IF: Interface = Interface {
-    name: "wl_region",
-    version: 1,
-    requests: &[
-        MessageDesc { name: "destroy", signature: &[], since: 1, is_destructor: true, child_interface: None, arg_interfaces: &[] },
-        MessageDesc { name: "add", signature: &[ArgumentType::Int, ArgumentType::Int, ArgumentType::Int, ArgumentType::Int], since: 1, is_destructor: false, child_interface: None, arg_interfaces: &[] },
-        MessageDesc { name: "subtract", signature: &[ArgumentType::Int, ArgumentType::Int, ArgumentType::Int, ArgumentType::Int], since: 1, is_destructor: false, child_interface: None, arg_interfaces: &[] },
-    ],
-    events: &[],
-    c_ptr: None,
-};
-
-static WL_COMPOSITOR_IF: Interface = Interface {
-    name: "wl_compositor",
-    version: 5,
-    requests: &[
-        MessageDesc { name: "create_surface", signature: &[ArgumentType::NewId], since: 1, is_destructor: false, child_interface: Some(&WL_SURFACE_IF), arg_interfaces: &[] },
-        MessageDesc { name: "create_region", signature: &[ArgumentType::NewId], since: 1, is_destructor: false, child_interface: Some(&WL_REGION_IF), arg_interfaces: &[] },
-    ],
-    events: &[],
-    c_ptr: None,
-};
-
-static WL_BUFFER_IF: Interface = Interface {
-    name: "wl_buffer",
-    version: 1,
-    requests: &[MessageDesc { name: "destroy", signature: &[], since: 1, is_destructor: true, child_interface: None, arg_interfaces: &[] }],
-    events: &[MessageDesc { name: "release", signature: &[], since: 1, is_destructor: false, child_interface: None, arg_interfaces: &[] }],
-    c_ptr: None,
-};
-
-static WL_SHM_POOL_IF: Interface = Interface {
-    name: "wl_shm_pool",
-    version: 1,
-    requests: &[
-        MessageDesc { name: "create_buffer", signature: &[ArgumentType::NewId, ArgumentType::Int, ArgumentType::Int, ArgumentType::Int, ArgumentType::Int, ArgumentType::Uint], since: 1, is_destructor: false, child_interface: Some(&WL_BUFFER_IF), arg_interfaces: &[] },
-        MessageDesc { name: "destroy", signature: &[], since: 1, is_destructor: true, child_interface: None, arg_interfaces: &[] },
-        MessageDesc { name: "resize", signature: &[ArgumentType::Int], since: 1, is_destructor: false, child_interface: None, arg_interfaces: &[] },
-    ],
-    events: &[],
-    c_ptr: None,
-};
-
-static WL_SHM_IF: Interface = Interface {
-    name: "wl_shm",
-    version: 1,
-    requests: &[MessageDesc { name: "create_pool", signature: &[ArgumentType::NewId, ArgumentType::Fd, ArgumentType::Int], since: 1, is_destructor: false, child_interface: Some(&WL_SHM_POOL_IF), arg_interfaces: &[] }],
-    events: &[MessageDesc { name: "format", signature: &[ArgumentType::Uint], since: 1, is_destructor: false, child_interface: None, arg_interfaces: &[] }],
-    c_ptr: None,
-};
-
-static WL_OUTPUT_IF: Interface = Interface {
-    name: "wl_output",
-    version: 4,
-    requests: &[MessageDesc { name: "release", signature: &[], since: 3, is_destructor: true, child_interface: None, arg_interfaces: &[] }],
-    events: &[
-        MessageDesc { name: "geometry", signature: &[ArgumentType::Int, ArgumentType::Int, ArgumentType::Int, ArgumentType::Int, ArgumentType::Int, ArgumentType::Str(AllowNull::No), ArgumentType::Str(AllowNull::No), ArgumentType::Int], since: 1, is_destructor: false, child_interface: None, arg_interfaces: &[] },
-        MessageDesc { name: "mode", signature: &[ArgumentType::Uint, ArgumentType::Int, ArgumentType::Int, ArgumentType::Int], since: 1, is_destructor: false, child_interface: None, arg_interfaces: &[] },
-        MessageDesc { name: "done", signature: &[], since: 2, is_destructor: false, child_interface: None, arg_interfaces: &[] },
-        MessageDesc { name: "scale", signature: &[ArgumentType::Int], since: 2, is_destructor: false, child_interface: None, arg_interfaces: &[] },
-        MessageDesc { name: "name", signature: &[ArgumentType::Str(AllowNull::No)], since: 4, is_destructor: false, child_interface: None, arg_interfaces: &[] },
-        MessageDesc { name: "description", signature: &[ArgumentType::Str(AllowNull::No)], since: 4, is_destructor: false, child_interface: None, arg_interfaces: &[] },
-    ],
-    c_ptr: None,
-};
-
-static WL_POINTER_IF: Interface = Interface {
-    name: "wl_pointer",
-    version: 7,
-    requests: &[
-        MessageDesc { name: "set_cursor", signature: &[ArgumentType::Uint, ArgumentType::Object(AllowNull::Yes), ArgumentType::Int, ArgumentType::Int], since: 1, is_destructor: false, child_interface: None, arg_interfaces: &[&WL_SURFACE_IF] },
-        MessageDesc { name: "release", signature: &[], since: 3, is_destructor: true, child_interface: None, arg_interfaces: &[] },
-    ],
-    events: &[],
-    c_ptr: None,
-};
-
-static WL_KEYBOARD_IF: Interface = Interface {
-    name: "wl_keyboard",
-    version: 7,
-    requests: &[MessageDesc { name: "release", signature: &[], since: 3, is_destructor: true, child_interface: None, arg_interfaces: &[] }],
-    events: &[],
-    c_ptr: None,
-};
-
-static WL_SEAT_IF: Interface = Interface {
-    name: "wl_seat",
-    version: 7,
-    requests: &[
-        MessageDesc { name: "get_pointer", signature: &[ArgumentType::NewId], since: 1, is_destructor: false, child_interface: Some(&WL_POINTER_IF), arg_interfaces: &[] },
-        MessageDesc { name: "get_keyboard", signature: &[ArgumentType::NewId], since: 1, is_destructor: false, child_interface: Some(&WL_KEYBOARD_IF), arg_interfaces: &[] },
-        MessageDesc { name: "get_touch", signature: &[ArgumentType::NewId], since: 1, is_destructor: false, child_interface: None, arg_interfaces: &[] },
-        MessageDesc { name: "release", signature: &[], since: 5, is_destructor: true, child_interface: None, arg_interfaces: &[] },
-    ],
-    events: &[
-        MessageDesc { name: "capabilities", signature: &[ArgumentType::Uint], since: 1, is_destructor: false, child_interface: None, arg_interfaces: &[] },
-        MessageDesc { name: "name", signature: &[ArgumentType::Str(AllowNull::No)], since: 2, is_destructor: false, child_interface: None, arg_interfaces: &[] },
-    ],
-    c_ptr: None,
-};
-
-static XDG_POSITIONER_IF: Interface = Interface {
-    name: "xdg_positioner",
-    version: 4,
-    requests: &[MessageDesc { name: "destroy", signature: &[], since: 1, is_destructor: true, child_interface: None, arg_interfaces: &[] }],
-    events: &[],
-    c_ptr: None,
-};
-
-static XDG_TOPLEVEL_IF: Interface = Interface {
-    name: "xdg_toplevel",
-    version: 4,
-    requests: &[MessageDesc { name: "destroy", signature: &[], since: 1, is_destructor: true, child_interface: None, arg_interfaces: &[] }],
-    events: &[MessageDesc { name: "configure", signature: &[ArgumentType::Int, ArgumentType::Int, ArgumentType::Array], since: 1, is_destructor: false, child_interface: None, arg_interfaces: &[] }],
-    c_ptr: None,
-};
-
-static XDG_SURFACE_IF: Interface = Interface {
-    name: "xdg_surface",
-    version: 4,
-    requests: &[
-        MessageDesc { name: "destroy", signature: &[], since: 1, is_destructor: true, child_interface: None, arg_interfaces: &[] },
-        MessageDesc { name: "get_toplevel", signature: &[ArgumentType::NewId], since: 1, is_destructor: false, child_interface: Some(&XDG_TOPLEVEL_IF), arg_interfaces: &[] },
-    ],
-    events: &[MessageDesc { name: "configure", signature: &[ArgumentType::Uint], since: 1, is_destructor: false, child_interface: None, arg_interfaces: &[] }],
-    c_ptr: None,
-};
-
-static XDG_WM_BASE_IF: Interface = Interface {
-    name: "xdg_wm_base",
-    version: 4,
-    requests: &[
-        MessageDesc { name: "destroy", signature: &[], since: 1, is_destructor: true, child_interface: None, arg_interfaces: &[] },
-        MessageDesc { name: "create_positioner", signature: &[ArgumentType::NewId], since: 1, is_destructor: false, child_interface: Some(&XDG_POSITIONER_IF), arg_interfaces: &[] },
-        MessageDesc { name: "get_xdg_surface", signature: &[ArgumentType::NewId, ArgumentType::Object(AllowNull::No)], since: 1, is_destructor: false, child_interface: Some(&XDG_SURFACE_IF), arg_interfaces: &[&WL_SURFACE_IF] },
-        MessageDesc { name: "pong", signature: &[ArgumentType::Uint], since: 1, is_destructor: false, child_interface: None, arg_interfaces: &[] },
-    ],
-    events: &[MessageDesc { name: "ping", signature: &[ArgumentType::Uint], since: 1, is_destructor: false, child_interface: None, arg_interfaces: &[] }],
-    c_ptr: None,
-};
-
-struct EmptyClient;
-impl ClientData for EmptyClient {
-    fn initialized(&self, _client_id: ClientId) {}
-    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
-}
-
-#[repr(C, align(64))]
-struct State {
-    serial: u32,
-    commits: u32,
-    w: i32,
-    h: i32,
-    r: i32,
-    make: CString,
-    model: CString,
-    seat_name: CString,
-    scene: ScenePack,
-    callbacks: SmallVec<[ObjectId; 4]>,
-    buffers: SmallVec<[ObjectId; 4]>,
-    noop: Arc<dyn ObjectData<State>>,
-    surface_obj: Arc<dyn ObjectData<State>>,
-    shm_pool_obj: Arc<dyn ObjectData<State>>,
-    xdg_surface_obj: Arc<dyn ObjectData<State>>,
-}
-
-impl State {
-    #[inline(always)]
-    fn next_serial(&mut self) -> u32 {
-        self.serial = self.serial.wrapping_add(1);
-        self.serial
+/// Ignores termination signals, then serves `$XDG_RUNTIME_DIR/<name>` on its own thread.
+pub fn spawn(name: &'static CStr, width: i32, height: i32, refresh: i32) {
+    const SIG_IGN: usize = 1;
+    for signum in [1, 2, 3, 15, 20] {
+        // SAFETY: installing SIG_IGN for a valid signal number has no preconditions.
+        unsafe { signal(signum, SIG_IGN) };
     }
 
-    #[inline(always)]
-    fn flush_frame(&mut self, handle: &Handle) {
-        for buf in self.buffers.drain(..) {
-            let _ = handle.send_event(Message {
-                sender_id: buf,
-                opcode: 0,
-                args: smallvec![],
-            });
+    let title = name.to_str().expect("UTF-8 socket name");
+    let path = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(|| PathBuf::from("/run"), PathBuf::from).join(title);
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path).expect("bind Wayland socket");
+    listener.set_nonblocking(true).expect("non-blocking Wayland socket");
+
+    thread::Builder::new()
+        .name(title.to_owned())
+        .spawn(move || serve(listener, name, width, height, refresh))
+        .expect("spawn compositor thread");
+}
+
+fn serve(listener: UnixListener, make: &CStr, width: i32, height: i32, refresh: i32) -> ! {
+    let mut backend = Backend::<State>::new().expect("Wayland server backend");
+    let mut handle = backend.handle();
+    for (interface, global) in [
+        (&COMPOSITOR, Global::Compositor),
+        (&SHM, Global::Shm),
+        (&OUTPUT, Global::Output),
+        (&SEAT, Global::Seat),
+        (&WM_BASE, Global::WmBase),
+    ] {
+        handle.create_global(interface, interface.version, Arc::new(global));
+    }
+
+    let mut state = State {
+        serial: 1,
+        width,
+        height,
+        refresh,
+        make: make.to_owned(),
+        buffers: Vec::new(),
+        callbacks: Vec::new(),
+        objects: OBJECTS.map(|object| Arc::new(object) as Arc<dyn ObjectData<State>>),
+    };
+    let client: Arc<dyn ClientData> = Arc::new(Client);
+    const POLLIN: i16 = 1;
+    let mut fds = [listener.as_raw_fd(), backend.poll_fd().as_raw_fd()]
+        .map(|fd| PollFd { fd, events: POLLIN, revents: 0 });
+
+    loop {
+        while let Ok((stream, _)) = listener.accept() {
+            let _ = handle.insert_client(stream, Arc::clone(&client));
         }
-        if !self.callbacks.is_empty() {
-            let ts = self.next_serial();
-            for id in self.callbacks.drain(..) {
-                let _ = handle.send_event(Message {
-                    sender_id: id,
-                    opcode: 0,
-                    args: smallvec![Argument::Uint(ts)],
-                });
-            }
-        }
-    }
-}
-
-struct NoopObj;
-impl ObjectData<State> for NoopObj {
-    fn request(self: Arc<Self>, _h: &Handle, _d: &mut State, _c: ClientId, _m: Message<ObjectId, OwnedFd>) -> Option<Arc<dyn ObjectData<State>>> {
-        None
-    }
-    fn destroyed(self: Arc<Self>, _h: &Handle, _d: &mut State, _c: ClientId, _o: ObjectId) {}
-}
-
-struct CompositorObj;
-impl ObjectData<State> for CompositorObj {
-    fn request(self: Arc<Self>, _h: &Handle, d: &mut State, _c: ClientId, msg: Message<ObjectId, OwnedFd>) -> Option<Arc<dyn ObjectData<State>>> {
-        match msg.opcode {
-            0 => Some(Arc::clone(&d.surface_obj)),
-            1 => Some(Arc::clone(&d.noop)),
-            _ => None,
-        }
-    }
-    fn destroyed(self: Arc<Self>, _h: &Handle, _d: &mut State, _c: ClientId, _o: ObjectId) {}
-}
-
-struct SurfaceObj;
-impl ObjectData<State> for SurfaceObj {
-    fn request(self: Arc<Self>, h: &Handle, d: &mut State, _c: ClientId, msg: Message<ObjectId, OwnedFd>) -> Option<Arc<dyn ObjectData<State>>> {
-        match msg.opcode {
-            1 => {
-                if let Some(Argument::Object(buf)) = msg.args.first() {
-                    d.buffers.push(buf.clone());
-                }
-                None
-            }
-            3 => {
-                if let Some(Argument::NewId(cb_id)) = msg.args.first() {
-                    d.callbacks.push(cb_id.clone());
-                }
-                Some(Arc::clone(&d.noop))
-            }
-            6 => {
-                d.commits = d.commits.wrapping_add(1);
-                d.flush_frame(h);
-                None
-            }
-            _ => None,
-        }
-    }
-    fn destroyed(self: Arc<Self>, _h: &Handle, _d: &mut State, _c: ClientId, _o: ObjectId) {}
-}
-
-struct ShmObj;
-impl ObjectData<State> for ShmObj {
-    fn request(self: Arc<Self>, _h: &Handle, d: &mut State, _c: ClientId, msg: Message<ObjectId, OwnedFd>) -> Option<Arc<dyn ObjectData<State>>> {
-        if msg.opcode == 0 { Some(Arc::clone(&d.shm_pool_obj)) } else { None }
-    }
-    fn destroyed(self: Arc<Self>, _h: &Handle, _d: &mut State, _c: ClientId, _o: ObjectId) {}
-}
-
-struct ShmPoolObj;
-impl ObjectData<State> for ShmPoolObj {
-    fn request(self: Arc<Self>, _h: &Handle, d: &mut State, _c: ClientId, msg: Message<ObjectId, OwnedFd>) -> Option<Arc<dyn ObjectData<State>>> {
-        if msg.opcode == 0 { Some(Arc::clone(&d.noop)) } else { None }
-    }
-    fn destroyed(self: Arc<Self>, _h: &Handle, _d: &mut State, _c: ClientId, _o: ObjectId) {}
-}
-
-struct SeatObj;
-impl ObjectData<State> for SeatObj {
-    fn request(self: Arc<Self>, _h: &Handle, d: &mut State, _c: ClientId, msg: Message<ObjectId, OwnedFd>) -> Option<Arc<dyn ObjectData<State>>> {
-        match msg.opcode {
-            0 | 1 => Some(Arc::clone(&d.noop)),
-            _ => None,
-        }
-    }
-    fn destroyed(self: Arc<Self>, _h: &Handle, _d: &mut State, _c: ClientId, _o: ObjectId) {}
-}
-
-struct XdgWmBaseObj;
-impl ObjectData<State> for XdgWmBaseObj {
-    fn request(self: Arc<Self>, _h: &Handle, d: &mut State, _c: ClientId, msg: Message<ObjectId, OwnedFd>) -> Option<Arc<dyn ObjectData<State>>> {
-        match msg.opcode {
-            1 => Some(Arc::clone(&d.noop)),
-            2 => Some(Arc::clone(&d.xdg_surface_obj)),
-            _ => None,
-        }
-    }
-    fn destroyed(self: Arc<Self>, _h: &Handle, _d: &mut State, _c: ClientId, _o: ObjectId) {}
-}
-
-struct XdgSurfaceObj;
-impl ObjectData<State> for XdgSurfaceObj {
-    fn request(self: Arc<Self>, h: &Handle, d: &mut State, _c: ClientId, msg: Message<ObjectId, OwnedFd>) -> Option<Arc<dyn ObjectData<State>>> {
-        if msg.opcode == 1 {
-            if let Some(Argument::NewId(top_id)) = msg.args.first() {
-                let _ = h.send_event(Message {
-                    sender_id: top_id.clone(),
-                    opcode: 0,
-                    args: smallvec![Argument::Int(d.w), Argument::Int(d.h), Argument::Array(Box::new(Vec::new()))],
-                });
-            }
-            let s = d.next_serial();
-            let _ = h.send_event(Message {
-                sender_id: msg.sender_id,
-                opcode: 0,
-                args: smallvec![Argument::Uint(s)],
-            });
-            return Some(Arc::clone(&d.noop));
-        }
-        None
-    }
-    fn destroyed(self: Arc<Self>, _h: &Handle, _d: &mut State, _c: ClientId, _o: ObjectId) {}
-}
-
-struct GlobalCompositor;
-impl GlobalHandler<State> for GlobalCompositor {
-    fn bind(self: Arc<Self>, _h: &Handle, _d: &mut State, _c: ClientId, _g: GlobalId, _o: ObjectId) -> Arc<dyn ObjectData<State>> {
-        Arc::new(CompositorObj)
-    }
-}
-
-struct GlobalShm;
-impl GlobalHandler<State> for GlobalShm {
-    fn bind(self: Arc<Self>, h: &Handle, _d: &mut State, _c: ClientId, _g: GlobalId, o: ObjectId) -> Arc<dyn ObjectData<State>> {
-        let _ = h.send_event(Message { sender_id: o.clone(), opcode: 0, args: smallvec![Argument::Uint(0)] });
-        let _ = h.send_event(Message { sender_id: o, opcode: 0, args: smallvec![Argument::Uint(1)] });
-        Arc::new(ShmObj)
-    }
-}
-
-struct GlobalOutput;
-impl GlobalHandler<State> for GlobalOutput {
-    fn bind(self: Arc<Self>, h: &Handle, d: &mut State, _c: ClientId, _g: GlobalId, o: ObjectId) -> Arc<dyn ObjectData<State>> {
-        let _ = h.send_event(Message {
-            sender_id: o.clone(),
-            opcode: 0,
-            args: smallvec![
-                Argument::Int(0),
-                Argument::Int(0),
-                Argument::Int(600),
-                Argument::Int(340),
-                Argument::Int(0),
-                Argument::Str(Some(Box::new(d.make.clone()))),
-                Argument::Str(Some(Box::new(d.model.clone()))),
-                Argument::Int(0),
-            ],
-        });
-        let _ = h.send_event(Message {
-            sender_id: o.clone(),
-            opcode: 1,
-            args: smallvec![Argument::Uint(3), Argument::Int(d.w), Argument::Int(d.h), Argument::Int(d.r)],
-        });
-        let _ = h.send_event(Message {
-            sender_id: o.clone(),
-            opcode: 3,
-            args: smallvec![Argument::Int(1)],
-        });
-        let _ = h.send_event(Message { sender_id: o, opcode: 2, args: smallvec![] });
-        Arc::clone(&d.noop)
-    }
-}
-
-struct GlobalSeat;
-impl GlobalHandler<State> for GlobalSeat {
-    fn bind(self: Arc<Self>, h: &Handle, d: &mut State, _c: ClientId, _g: GlobalId, o: ObjectId) -> Arc<dyn ObjectData<State>> {
-        let _ = h.send_event(Message { sender_id: o.clone(), opcode: 0, args: smallvec![Argument::Uint(3)] });
-        let _ = h.send_event(Message {
-            sender_id: o,
-            opcode: 1,
-            args: smallvec![Argument::Str(Some(Box::new(d.seat_name.clone())))],
-        });
-        Arc::new(SeatObj)
-    }
-}
-
-struct GlobalXdgWmBase;
-impl GlobalHandler<State> for GlobalXdgWmBase {
-    fn bind(self: Arc<Self>, _h: &Handle, _d: &mut State, _c: ClientId, _g: GlobalId, _o: ObjectId) -> Arc<dyn ObjectData<State>> {
-        Arc::new(XdgWmBaseObj)
-    }
-}
-
-#[cold]
-fn bind_socket(s: &str) -> UnixListener {
-    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| String::from("/run"));
-    let path = format!("{}/{}", dir, s);
-    let p = Path::new(&path);
-    if p.exists() {
-        let _ = fs::remove_file(p);
-    }
-    let listener = UnixListener::bind(p).unwrap();
-    let _ = listener.set_nonblocking(true);
-    listener
-}
-
-pub struct Compositor {
-    s: String,
-    w: i32,
-    h: i32,
-    r: i32,
-    scene: ScenePack,
-}
-
-impl Compositor {
-    #[inline(always)]
-    pub fn Initialization(s: &str, w: i32, h: i32, r: i32) -> Self {
-        ignore_signals();
-        Self {
-            s: String::from(s),
-            w,
-            h,
-            r,
-            scene: ScenePack::EMPTY,
-        }
-    }
-
-    #[inline(always)]
-    pub fn accept_scene(&mut self, scene: ScenePack) {
-        self.scene = scene;
-    }
-
-    #[inline(always)]
-    pub const fn scene(&self) -> ScenePack {
-        self.scene
-    }
-
-    #[inline(always)]
-    pub fn socketName(&self) -> &str {
-        &self.s
-    }
-
-    pub fn Spawning(compositor: Self) -> JoinHandle<()> {
-        let Compositor { s, w, h, r, scene } = compositor;
-        let make = CString::new(s.as_str()).unwrap();
-        let listener = bind_socket(&s);
-        let client_data: Arc<dyn ClientData> = Arc::new(EmptyClient);
-        thread::Builder::new()
-            .name(s)
-            .spawn(move || {
-                let mut backend = Backend::<State>::new().unwrap();
-                let mut handle = backend.handle();
-                handle.create_global(&WL_COMPOSITOR_IF, 5, Arc::new(GlobalCompositor));
-                handle.create_global(&WL_SHM_IF, 1, Arc::new(GlobalShm));
-                handle.create_global(&WL_OUTPUT_IF, 4, Arc::new(GlobalOutput));
-                handle.create_global(&WL_SEAT_IF, 7, Arc::new(GlobalSeat));
-                handle.create_global(&XDG_WM_BASE_IF, 4, Arc::new(GlobalXdgWmBase));
-
-                let mut state = State {
-                    serial: 1,
-                    commits: 0,
-                    w,
-                    h,
-                    r,
-                    make,
-                    model: CString::from(c"Virtual-0"),
-                    seat_name: CString::from(c"seat0"),
-                    scene,
-                    callbacks: SmallVec::new(),
-                    buffers: SmallVec::new(),
-                    noop: Arc::new(NoopObj),
-                    surface_obj: Arc::new(SurfaceObj),
-                    shm_pool_obj: Arc::new(ShmPoolObj),
-                    xdg_surface_obj: Arc::new(XdgSurfaceObj),
-                };
-                let mut fds = [
-                    PollFd {
-                        fd: listener.as_raw_fd(),
-                        events: POLLIN,
-                        revents: 0,
-                    },
-                    PollFd {
-                        fd: backend.poll_fd().as_raw_fd(),
-                        events: POLLIN,
-                        revents: 0,
-                    },
-                ];
-
-                loop {
-                    while let Ok((stream, _)) = listener.accept() {
-                        let _ = handle.insert_client(stream, Arc::clone(&client_data));
-                    }
-                    let _ = backend.dispatch_all_clients(&mut state);
-                    state.flush_frame(&handle);
-                    let _ = backend.flush(None);
-                    fds[0].revents = 0;
-                    fds[1].revents = 0;
-                    let _ = unsafe { poll(fds.as_mut_ptr(), fds.len(), -1) };
-                }
-            })
-            .unwrap()
+        let _ = backend.dispatch_all_clients(&mut state);
+        state.finish_frame(&handle);
+        let _ = backend.flush(None);
+        // SAFETY: `fds` is a live array of `fds.len()` pollfd structures.
+        unsafe { poll(fds.as_mut_ptr(), fds.len(), -1) };
     }
 }

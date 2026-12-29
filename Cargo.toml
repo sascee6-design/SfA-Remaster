@@ -1,19 +1,16 @@
 [package]
 name = "blackscreen"
-version = "0.30.0"
+version = "0.31.0"
 edition = "2024"
 
 [dependencies]
-Subsystem-for-Arxumbra = { path = "Crates/Subsystem-for-Arxumbra", default-features = false, features = ["Entry-point"] }
+Subsystem-for-Arxumbra = { path = "Crates/Subsystem-for-Arxumbra" }
 
 [profile.release]
 opt-level = 3
 lto = "fat"
 codegen-units = 1
 panic = "abort"
-strip = "symbols"
-debug = false
-debug-assertions = false
-overflow-checks = false
-incremental = false
-rpath = false
+
+[patch.crates-io]
+winit = { git = "https://github.com/rust-windowing/winit.git", tag = "v0.30.13" }

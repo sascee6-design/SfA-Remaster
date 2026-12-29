@@ -1,58 +1,31 @@
-Subsystem_for_Arxumbra::Entry_point! {
-    0: "Linux-Subsystem-for-Arxumbra", 1920, 1080, 60_000;
-    1:
-        0:
-            x: 0.0,
-            y: 0.0,
-            w: 1.0,
-            h: 1.0,
-            s: "../assets/bg_black_bc7_z22.ktx2",
-        1:
-            x: 0.0,
-            y: 0.0,
-            w: 0.333,
-            h: 1.0,
-            s: "../assets/panel_bc7_z22.ktx2",
-        2:
-            x: 0.0023,
-            y: 0.0042,
-            w: 0.0542,
-            h: 0.0963,
-            s: "../assets/icon_2k_bc7_z22.ktx2",
-        3:
-            x: 0.0627,
-            y: 0.0150,
-            w: 0.2626,
-            h: 0.0748,
-            s: "../assets/title_bc7_z22.ktx2",
-        4:
-            x: 0.0023,
-            y: 0.0908,
-            w: 0.3283,
-            h: 0.1208,
-            s: "../assets/divider_bc7_z22.ktx2",
-        5:
-            x: 0.0265,
-            y: 0.2320,
-            w: 0.2800,
-            h: 0.1274,
-            s: "../assets/button_bc7_z22.ktx2",
-        6:
-            x: 0.1446,
-            y: 0.2568,
-            w: 0.0438,
-            h: 0.0778,
-            s: "../assets/btn_home_bc7_z22.ktx2",
-        7:
-            x: 0.0265,
-            y: 0.3817,
-            w: 0.2800,
-            h: 0.1274,
-            s: "../assets/button_bc7_z22.ktx2",
-        8:
-            x: 0.1446,
-            y: 0.4065,
-            w: 0.0438,
-            h: 0.0778,
-            s: "../assets/btn_modules_bc7_z22.ktx2";
+#![allow(non_snake_case)]
+
+use Subsystem_for_Arxumbra::{Quad, application, compositor};
+
+macro_rules! textures {
+    ($($name:literal),*) => { [$(include_bytes!(concat!("../assets/", $name, "_bc7_z22.ktx2")).as_slice()),*] };
+}
+
+static TEXTURES: [&[u8]; 7] =
+    textures!["panel", "icon_2k", "title", "divider", "button", "btn_home", "btn_modules"];
+
+const fn quad(texture: usize, x: f32, y: f32, w: f32, h: f32) -> Quad {
+    Quad { texture, x, y, w, h }
+}
+
+/// Draw order, back to front, in fractions of the window. The first quad is the sliding panel.
+static QUADS: [Quad; 8] = [
+    quad(0, 0.0, 0.0, 0.333, 1.0),
+    quad(1, 0.0023, 0.0042, 0.0542, 0.0963),
+    quad(2, 0.0627, 0.0150, 0.2626, 0.0748),
+    quad(3, 0.0023, 0.0908, 0.3283, 0.1208),
+    quad(4, 0.0265, 0.2320, 0.2800, 0.1274),
+    quad(5, 0.1446, 0.2568, 0.0438, 0.0778),
+    quad(4, 0.0265, 0.3817, 0.2800, 0.1274),
+    quad(6, 0.1446, 0.4065, 0.0438, 0.0778),
+];
+
+fn main() {
+    compositor::spawn(c"Linux-Subsystem-for-Arxumbra", 1920, 1080, 60_000);
+    application::run(&TEXTURES, &QUADS);
 }

@@ -1,278 +1,214 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bevy::a11y::AccessibilityPlugin;
 use bevy::app::{App, Startup, TaskPoolPlugin, Update};
-use bevy::asset::{AssetPlugin, Assets, Handle, RenderAssetUsages};
+use bevy::asset::{AssetPlugin, Assets, RenderAssetUsages};
+use bevy::camera::{Camera, Camera2d, CameraPlugin, ClearColorConfig};
 use bevy::camera::visibility::Visibility;
-use bevy::camera::{Camera, Camera2d, CameraPlugin, ClearColor, ClearColorConfig};
 use bevy::color::Color;
 use bevy::core_pipeline::CorePipelinePlugin;
 use bevy::diagnostic::FrameCountPlugin;
 use bevy::ecs::component::Component;
-use bevy::ecs::query::With;
+use bevy::ecs::query::{Has, With, Without};
 use bevy::ecs::resource::Resource;
-use bevy::ecs::system::{Commands, Res, ResMut, Single};
+use bevy::ecs::system::{Commands, Query, Res, ResMut, Single};
 use bevy::image::{
     CompressedImageFormats, Image, ImageFilterMode, ImageFormat, ImagePlugin, ImageSampler,
     ImageSamplerDescriptor, ImageType,
 };
 use bevy::input::keyboard::KeyCode;
 use bevy::input::{ButtonInput, InputPlugin};
-use bevy::math::{Vec2, Vec3};
+use bevy::math::Vec2;
 use bevy::mesh::MeshPlugin;
-use bevy::render::pipelined_rendering::PipelinedRenderingPlugin;
 use bevy::render::RenderPlugin;
+use bevy::render::view::Msaa;
 use bevy::sprite::{Sprite, SpritePlugin};
 use bevy::sprite_render::SpriteRenderPlugin;
-use bevy::time::{Time, TimePlugin};
-use bevy::transform::components::Transform;
+use bevy::time::TimePlugin;
 use bevy::transform::TransformPlugin;
+use bevy::transform::components::Transform;
 use bevy::window::{
-    ExitCondition, MonitorSelection, PresentMode, PrimaryWindow, Window, WindowMode,
-    WindowPlugin,
+    ExitCondition, MonitorSelection, PrimaryWindow, Window, WindowMode, WindowPlugin,
 };
 use bevy::winit::{UpdateMode, WinitPlugin, WinitSettings};
 
-use crate::{ScenePack, SpriteDesc};
+use crate::Quad;
 
 const SLIDE_SPEED: f32 = 3.4;
-const EXIT_HOLD_SECS: f32 = 7.0;
-const IDLE_WAIT: Duration = Duration::from_secs(60);
-const MAX_CACHED_TEXTURES: usize = 16;
-
-#[derive(Component)]
-struct MenuPanel;
+// Longest animation step, so that a stalled frame cannot skip the slide.
+const MAX_STEP_SECS: f32 = 0.05;
+const EXIT_HOLD: Duration = Duration::from_secs(7);
+const IDLE: Duration = Duration::from_secs(60);
+// How often a held Escape is checked. A constant: every change of the update mode forces a redraw.
+const HOLD_TICK: Duration = Duration::from_millis(250);
+// Shaders and textures reach the GPU over the first frames; an idle loop would leave the window black.
+const WARMUP: Duration = Duration::from_secs(1);
 
 #[derive(Resource)]
-struct AppScene(ScenePack);
-
-#[repr(C, align(32))]
-#[derive(Resource)]
-struct MenuState {
-    target: f32,
-    progress: f32,
-    esc_hold: f32,
-    base_x: f32,
-    neg_panel_w: f32,
-    active_mode: bool,
+struct Scene {
+    textures: &'static [&'static [u8]],
+    quads: &'static [Quad],
 }
 
-#[inline(always)]
-fn load_bc7_ktx2(bytes: &[u8]) -> Image {
+#[derive(Resource)]
+struct Menu {
+    open: bool,
+    progress: f32,
+    size: Vec2,
+    started: Instant,
+    last: Instant,
+    esc_since: Option<Instant>,
+}
+
+#[derive(Component)]
+struct Panel;
+
+#[derive(Component)]
+struct Rect(Quad);
+
+/// The one-pixel line on the panel's right side.
+#[derive(Component)]
+struct Edge;
+
+pub fn run(textures: &'static [&'static [u8]], quads: &'static [Quad]) {
+    let now = Instant::now();
+    let menu = Menu { open: true, progress: 1.0, size: Vec2::ZERO, started: now, last: now, esc_since: None };
+
+    App::new()
+        .insert_resource(Scene { textures, quads })
+        .insert_resource(menu)
+        .insert_resource(WinitSettings::continuous())
+        .add_plugins((
+            TaskPoolPlugin::default(),
+            FrameCountPlugin,
+            TimePlugin,
+            TransformPlugin,
+            InputPlugin,
+            WindowPlugin {
+                primary_window: Some(Window {
+                    title: String::from("blackscreen"),
+                    mode: WindowMode::BorderlessFullscreen(MonitorSelection::Current),
+                    decorations: false,
+                    ..Window::default()
+                }),
+                primary_cursor_options: None,
+                exit_condition: ExitCondition::DontExit,
+                close_when_requested: false,
+            },
+            AccessibilityPlugin,
+            AssetPlugin::default(),
+        ))
+        .add_plugins((
+            WinitPlugin::default(),
+            RenderPlugin::default(),
+            ImagePlugin::default(),
+            MeshPlugin,
+            CameraPlugin,
+            CorePipelinePlugin,
+            SpritePlugin,
+            SpriteRenderPlugin,
+        ))
+        .add_systems(Startup, setup)
+        .add_systems(Update, tick)
+        .run();
+}
+
+fn texture(bytes: &[u8]) -> Image {
     Image::from_buffer(
         bytes,
         ImageType::Format(ImageFormat::Ktx2),
         CompressedImageFormats::BC,
         true,
         ImageSampler::Descriptor(ImageSamplerDescriptor {
-            mag_filter: ImageFilterMode::Linear,
-            min_filter: ImageFilterMode::Linear,
             mipmap_filter: ImageFilterMode::Linear,
             anisotropy_clamp: 16,
             ..ImageSamplerDescriptor::linear()
         }),
         RenderAssetUsages::RENDER_WORLD,
     )
-    .unwrap()
+    .expect("embedded KTX2 texture")
 }
 
-#[cold]
-fn setup(
-    mut commands: Commands,
-    mut images: ResMut<Assets<Image>>,
-    mut state: ResMut<MenuState>,
-    scene: Res<AppScene>,
-    window: Single<&Window, With<PrimaryWindow>>,
-) {
-    let vw = window.width();
-    let vh = window.height();
-    let base_x = -vw * 0.5;
-    let panel_w = scene.0.items.get(1).map_or(vw * 0.333, |d| d.w * vw);
-    let half_vh = vh * 0.5;
-    state.base_x = base_x;
-    state.neg_panel_w = -panel_w;
-
+fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, scene: Res<Scene>) {
     commands.spawn((
         Camera2d,
-        Camera {
-            clear_color: ClearColorConfig::Custom(Color::BLACK),
-            ..Camera::default()
-        },
+        Camera { clear_color: ClearColorConfig::Custom(Color::BLACK), ..Camera::default() },
+        Msaa::Off,
     ));
 
-    let items = scene.0.items;
-    let mut cache: [Option<(usize, usize, Handle<Image>)>; MAX_CACHED_TEXTURES] =
-        [const { None }; MAX_CACHED_TEXTURES];
-    let mut cache_len = 0usize;
+    let handles: Vec<_> = scene.textures.iter().map(|bytes| images.add(texture(bytes))).collect();
 
-    commands
-        .spawn((
-            MenuPanel,
-            Transform::from_xyz(base_x, 0.0, 0.0),
-            Visibility::Visible,
-        ))
-        .with_children(|panel| {
-            for (i, d) in items.iter().enumerate().skip(1) {
-                let ptr = d.s.as_ptr() as usize;
-                let len = d.s.len();
-                let mut found = None;
-                for slot in cache[..cache_len].iter().flatten() {
-                    if slot.0 == ptr && slot.1 == len {
-                        found = Some(slot.2.clone());
-                        break;
-                    }
-                }
-                let handle = match found {
-                    Some(h) => h,
-                    None => {
-                        let h = images.add(load_bc7_ktx2(d.s));
-                        if cache_len < MAX_CACHED_TEXTURES {
-                            cache[cache_len] = Some((ptr, len, h.clone()));
-                            cache_len += 1;
-                        }
-                        h
-                    }
-                };
-
-                let px = d.x * vw;
-                let py = d.y * vh;
-                let pw = d.w * vw;
-                let ph = d.h * vh;
-                let cy = half_vh - py - ph * 0.5;
-
-                panel.spawn((
-                    Sprite {
-                        image: handle,
-                        custom_size: Some(Vec2::new(pw, ph)),
-                        ..Sprite::default()
-                    },
-                    Transform::from_xyz(px + pw * 0.5, cy, i as f32),
-                ));
-
-                if i == 1 {
-                    panel.spawn((
-                        Sprite::from_color(
-                            Color::srgba(1.0, 1.0, 1.0, 0.18),
-                            Vec2::new(1.0, ph),
-                        ),
-                        Transform::from_xyz(px + pw - 0.5, cy, 1.5),
-                    ));
-                }
-            }
-        });
+    commands.spawn((Panel, Transform::default(), Visibility::Visible)).with_children(|panel| {
+        for (depth, quad) in (1..).zip(scene.quads) {
+            panel.spawn((
+                Rect(*quad),
+                Sprite { image: handles[quad.texture].clone(), ..Sprite::default() },
+                Transform::from_xyz(0.0, 0.0, depth as f32),
+            ));
+        }
+        panel.spawn((
+            Edge,
+            Rect(scene.quads[0]),
+            Sprite::from_color(Color::srgba(1.0, 1.0, 1.0, 0.18), Vec2::ONE),
+            Transform::from_xyz(0.0, 0.0, 1.5),
+        ));
+    });
 }
 
-#[inline(always)]
-fn menu_tick(
+fn tick(
     keys: Res<ButtonInput<KeyCode>>,
-    time: Res<Time>,
-    mut state: ResMut<MenuState>,
+    scene: Res<Scene>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    mut menu: ResMut<Menu>,
     mut winit: ResMut<WinitSettings>,
-    mut transform: Single<&mut Transform, With<MenuPanel>>,
+    mut panel: Single<&mut Transform, With<Panel>>,
+    mut rects: Query<(&Rect, &mut Sprite, &mut Transform, Has<Edge>), Without<Panel>>,
 ) {
-    let dt = time.delta_secs();
-    let f1 = keys.just_pressed(KeyCode::F1) as u8 as f32;
-    state.target = (state.target - f1).abs();
+    // Not Bevy's `Time`: it is stamped by the previous render, so after a sleep it is the whole sleep old.
+    let now = Instant::now();
+    // The first frame after a sleep must not count the sleep as animation time.
+    let dt = if winit.focused_mode == UpdateMode::Continuous { (now - menu.last).as_secs_f32().min(MAX_STEP_SECS) } else { 0.0 };
 
-    let esc = keys.pressed(KeyCode::Escape);
-    state.esc_hold = if esc { state.esc_hold + dt } else { 0.0 };
-    if state.esc_hold >= EXIT_HOLD_SECS {
+    menu.open ^= keys.just_pressed(KeyCode::F1);
+    menu.esc_since = keys.pressed(KeyCode::Escape).then(|| menu.esc_since.unwrap_or(now));
+    if menu.esc_since.is_some_and(|since| now - since >= EXIT_HOLD) {
         std::process::exit(0);
     }
 
-    let dir = state.target * 2.0 - 1.0;
-    let next = (state.progress + dir * (dt * SLIDE_SPEED)).clamp(0.0, 1.0);
-    let anim = next != state.progress;
-    if anim {
-        state.progress = next;
-        let s = next * next * (3.0 - 2.0 * next);
-        transform.translation = Vec3::new(state.base_x + state.neg_panel_w * (1.0 - s), 0.0, 0.0);
+    let target = f32::from(u8::from(menu.open));
+    let step = dt * SLIDE_SPEED;
+    let progress = menu.progress + (target - menu.progress).clamp(-step, step);
+    let size = window.size();
+    let resized = size != menu.size;
+
+    // The window reaches its fullscreen size after startup, so layout follows the window.
+    if resized {
+        for (&Rect(q), mut sprite, mut transform, edge) in &mut rects {
+            let (min, extent) = (Vec2::new(q.x, q.y) * size, Vec2::new(q.w, q.h) * size);
+            let (width, center_x) = if edge {
+                (1.0, min.x + extent.x - 0.5)
+            } else {
+                (extent.x, min.x + extent.x * 0.5)
+            };
+            sprite.custom_size = Some(Vec2::new(width, extent.y));
+            transform.translation.x = center_x;
+            transform.translation.y = size.y * 0.5 - min.y - extent.y * 0.5;
+        }
+    }
+    if resized || progress != menu.progress {
+        let eased = progress * progress * (3.0 - 2.0 * progress);
+        panel.translation.x = -size.x * 0.5 - scene.quads[0].w * size.x * (1.0 - eased);
     }
 
-    let active = anim || esc;
-    if active != state.active_mode {
-        state.active_mode = active;
-        let mode = if active {
-            UpdateMode::Continuous
-        } else {
-            UpdateMode::reactive_low_power(IDLE_WAIT)
-        };
+    // Render continuously only while something moves; a held Escape just needs a slow tick.
+    let mode = if progress != target || now - menu.started < WARMUP {
+        UpdateMode::Continuous
+    } else {
+        UpdateMode::reactive_low_power(if menu.esc_since.is_some() { HOLD_TICK } else { IDLE })
+    };
+    if winit.focused_mode != mode {
         winit.focused_mode = mode;
         winit.unfocused_mode = mode;
     }
-}
-
-pub struct Application {
-    scene: ScenePack,
-    app: App,
-}
-
-impl Application {
-    #[inline(always)]
-    pub fn Initialization(items: &'static [SpriteDesc]) -> Self {
-        let scene = ScenePack::new(items);
-        let mut app = App::new();
-        app.insert_resource(ClearColor(Color::BLACK))
-            .insert_resource(AppScene(scene))
-            .insert_resource(WinitSettings {
-                focused_mode: UpdateMode::reactive_low_power(IDLE_WAIT),
-                unfocused_mode: UpdateMode::reactive_low_power(IDLE_WAIT),
-            })
-            .insert_resource(MenuState {
-                target: 1.0,
-                progress: 1.0,
-                esc_hold: 0.0,
-                base_x: 0.0,
-                neg_panel_w: 0.0,
-                active_mode: false,
-            })
-            .add_plugins((
-                TaskPoolPlugin::default(),
-                FrameCountPlugin,
-                TimePlugin,
-                TransformPlugin,
-                InputPlugin,
-                WindowPlugin {
-                    primary_window: Some(Window {
-                        title: String::from("blackscreen"),
-                        mode: WindowMode::BorderlessFullscreen(MonitorSelection::Current),
-                        present_mode: PresentMode::AutoVsync,
-                        resizable: false,
-                        decorations: false,
-                        focused: true,
-                        visible: true,
-                        ..Window::default()
-                    }),
-                    primary_cursor_options: None,
-                    exit_condition: ExitCondition::DontExit,
-                    close_when_requested: false,
-                },
-                AccessibilityPlugin,
-                AssetPlugin::default(),
-            ))
-            .add_plugins((
-                WinitPlugin::default(),
-                RenderPlugin::default(),
-                ImagePlugin::default(),
-                MeshPlugin,
-                CameraPlugin,
-                PipelinedRenderingPlugin,
-                CorePipelinePlugin,
-                SpritePlugin,
-                SpriteRenderPlugin,
-            ))
-            .add_systems(Startup, setup)
-            .add_systems(Update, menu_tick);
-        Self { scene, app }
-    }
-
-    #[inline(always)]
-    pub const fn scene(&self) -> ScenePack {
-        self.scene
-    }
-
-    #[inline(always)]
-    pub fn Spawning(mut application: Self) {
-        application.app.run();
-    }
+    (menu.progress, menu.size, menu.last) = (progress, size, now);
 }

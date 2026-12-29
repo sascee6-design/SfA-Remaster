@@ -6,227 +6,158 @@ on:
 permissions:
   contents: read
 
+# Toolchain: rustc nightly + LLVM 23.1.8 (clang, lld, compiler-rt, libunwind, PGO, BOLT). No GCC, GNU ld or binutils.
+# glibc stays the run-time ABI: the machine's Vulkan drivers are built against it and are loaded with dlopen.
+
 jobs:
   build:
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 90
+
+    defaults:
+      run:
+        shell: sh
 
     steps:
-      - name: "1. Checkout branch (SHA-256 git init + fetch)"
-        shell: bash
+      - name: "1. Checkout (SHA-256 repository)"
         run: |
-          set -euo pipefail
-          git init --object-format=sha256
-          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
-          git fetch --depth=1 origin v0.31.0-linear
+          git init --object-format=sha256 .
+          git fetch --depth=1 https://x-access-token:${{ github.token }}@github.com/sascee6-design/SfA-Remaster.git ${{ github.sha }}
           git checkout --force FETCH_HEAD
-          git log -1 --oneline
 
-      - name: "2. Host kernel, CPU, memory & disk telemetry"
-        shell: bash
+      - name: "2. Ubuntu 26.04: full upgrade + headless test stack"
         run: |
-          set -euo pipefail
-          uname -a
-          nproc --all
-          lscpu | head -n 20 || true
-          free -h
-          df -h /
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get full-upgrade -y -qq -o Dpkg::Options::=--force-confold
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            libc6-dev libarchive-tools mesa-vulkan-drivers libvulkan1 xvfb xauth xdotool imagemagick \
+            libx11-6 libx11-xcb1 libxcursor1 libxi6 libxrandr2 libxkbcommon-x11-0
 
-      - name: "3. Full Ubuntu 26.04 system update & upgrade"
-        shell: bash
+      - name: "3. LLVM 23.1.8"
         run: |
-          set -euo pipefail
-          sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get dist-upgrade -y --no-install-recommends
-          sudo DEBIAN_FRONTEND=noninteractive apt-get full-upgrade -y --no-install-recommends
-          sudo DEBIAN_FRONTEND=noninteractive apt-get autoremove -y --purge
+          curl -fsSL -o /tmp/llvm.tar.xz https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.8/LLVM-23.1.8-Linux-X64.tar.xz
+          echo "086f7f95f2273575072ad9adaabb5336eaa81ea3a9636543c08ef956de4e3d9e  /tmp/llvm.tar.xz" | sha256sum -c -
+          sudo mkdir -p /opt/llvm /opt/llvm-unwind
+          sudo bsdtar -xf /tmp/llvm.tar.xz -C /opt/llvm --strip-components=1
+          rm /tmp/llvm.tar.xz
+          # Only the static archive, so -lunwind cannot resolve to a shared object.
+          sudo cp /opt/llvm/lib/x86_64-unknown-linux-gnu/libunwind.a /opt/llvm-unwind/
 
-      - name: "4. Install latest LLVM, LLD, Wayland, X11, Vulkan & verification stack"
-        shell: bash
+      - name: "4. Rust nightly-2026-12-28 + rust-src"
         run: |
-          set -euo pipefail
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            ca-certificates curl bzip2 tar xz-utils pkg-config gcc libc6-dev lld llvm \
-            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-xkb-dev \
-            libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev libx11-xcb-dev libxcursor-dev \
-            libxi-dev libxrandr-dev libvulkan-dev mesa-vulkan-drivers libasound2-dev \
-            libudev-dev xvfb xdotool ffmpeg python3 python3-pil python3-numpy
-          sudo apt-get clean
+          rustup toolchain install nightly-2026-12-28 --profile minimal --component rust-src
+          rustup default nightly-2026-12-28
+          rustc -vV
+          case "$(rustc -vV)" in
+            *"LLVM version: 23."*) ;;
+            *) echo "rustc and /opt/llvm are different LLVM majors: PGO data would be unreadable"; exit 1 ;;
+          esac
 
-      - name: "5. Install latest Rust Nightly + llvm-tools-preview + rust-src"
-        shell: bash
+      - name: "5. Hardcoded compiler and linker configuration"
         run: |
-          set -euo pipefail
-          if ! command -v rustup >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
-            echo "${HOME}/.cargo/bin" >> "${GITHUB_PATH}"
-            export PATH="${HOME}/.cargo/bin:${PATH}"
-          fi
-          rustup toolchain install nightly --profile minimal --component llvm-tools-preview --component rust-src
-          rustup default nightly
-          rustup target add x86_64-unknown-linux-gnu
-          rustc --version --verbose
-          cargo --version
+          mkdir -p .cargo
+          cat > .cargo/config.toml <<'CONFIG'
+          [build]
+          target = "x86_64-unknown-linux-gnu"
 
-      - name: "6. Pre-flight linear architecture & asset hygiene audit"
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(find . -maxdepth 4 -name '*.sh' -not -path './.git/*' | wc -l)" -eq 0
-          test ! -f .cargo/config.toml
-          ! grep -rn 'DefaultPlugins' src/ Crates/
-          ! grep -rn 'bevy_ui' Cargo.toml Crates/ src/
-          grep -q 'version = "0.31.0"' Cargo.toml
-          grep -q 'version = "0.31.0"' Crates/Subsystem-for-Arxumbra/Cargo.toml
-          grep -q 'anisotropy_clamp: 16' Crates/Subsystem-for-Arxumbra/src/application.rs
-          for tex in bg_black panel icon_2k title divider button btn_home btn_modules; do
-            test -s "assets/${tex}_bc7_z22.ktx2"
-            ls -lh "assets/${tex}_bc7_z22.ktx2"
-          done
+          [unstable]
+          build-std = ["std", "panic_abort"]
+          build-std-features = ["system-llvm-libunwind"]
 
-      - name: "7. Verify all 6 art KTX2 mipmap headers (Khronos KTX-Software v4.4.2)"
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p /tmp/ktx
-          curl -sSL "https://github.com/KhronosGroup/KTX-Software/releases/download/v4.4.2/KTX-Software-4.4.2-Linux-x86_64.tar.bz2" | tar -xjf - -C /tmp/ktx --strip-components=1
-          /tmp/ktx/bin/ktx --version
-          for tex in icon_2k title divider button btn_home btn_modules; do
-            INFO=$(/tmp/ktx/bin/ktx info "assets/${tex}_bc7_z22.ktx2")
-            echo "${INFO}" | grep -E "vkFormat|pixelWidth|pixelHeight|levelCount|supercompressionScheme"
-            echo "${INFO}" | grep -q "VK_FORMAT_BC7_SRGB_BLOCK"
-            echo "${INFO}" | grep -q "KTX_SS_ZSTD"
-            echo "${INFO}" | grep -q "levelCount: 12"
-          done
+          [target.x86_64-unknown-linux-gnu]
+          linker = "/opt/llvm/bin/clang"
+          rustflags = [
+            "-Ctarget-cpu=x86-64",
+            "-Cforce-frame-pointers=no",
+            "-Zlocation-detail=none",
+            "-Zshare-generics=no",
+            "-Zplt=no",
+            "-Zdefault-visibility=hidden",
+            "-Ztls-model=local-exec",
+            "-Zinline-mir=yes",
+            "-Zmir-opt-level=3",
+            "-Cllvm-args=-enable-dfa-jump-thread",
+            "-Lnative=/opt/llvm-unwind",
+            "-Clink-arg=--ld-path=/opt/llvm/bin/ld.lld",
+            "-Clink-arg=--rtlib=compiler-rt",
+            # No -z pack-relative-relocs: llvm-bolt leaves RELR-packed pointers stale and the binary segfaults.
+            "-Clink-arg=-Wl,-O2,--icf=all",
+          ]
+          CONFIG
 
-      - name: "8. Compile extreme low-level generic x86_64 release binary (fat LTO)"
-        shell: bash
+      - name: "6. Headless scenario: start, toggle the menu, hold Escape to exit"
         run: |
-          set -euo pipefail
-          T0=$(date +%s)
-          CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu \
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=gcc \
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C target-cpu=generic -C force-frame-pointers=no -C force-unwind-tables=no -C llvm-args=-fp-contract=fast -C llvm-args=-enable-dfa-jump-thread -C llvm-args=-inline-threshold=1000 -Z location-detail=none -Z mir-opt-level=4 -Z inline-mir=yes -Z inline-mir-threshold=100 -Z inline-mir-hint-threshold=200 -Z cross-crate-inline-threshold=1000 -Z share-generics=no -C link-arg=-fuse-ld=lld -C link-arg=-Wl,--gc-sections -C link-arg=-Wl,--icf=all -C link-arg=-Wl,-O3 -C link-arg=-Wl,--as-needed -C link-arg=-Wl,-z,combreloc -C link-arg=-Wl,-z,pack-relative-relocs -C link-arg=-Wl,--sort-section=alignment" \
-          cargo build --release --locked --target x86_64-unknown-linux-gnu
-          echo "BUILD_SECONDS=$(($(date +%s) - T0))"
+          cat > /tmp/scenario.sh <<'SCENARIO'
+          set -eu
+          export XDG_RUNTIME_DIR=/tmp/xdg VK_LOADER_DRIVERS_SELECT='lvp*'
+          unset WAYLAND_DISPLAY
+          mkdir -p -m 700 /tmp/xdg
+          # The app ignores SIGTERM, so a hang is ended with SIGKILL (and fails the step).
+          timeout -s KILL 90 "$1" 2>/tmp/stderr.log &
+          app=$!
+          sleep 8
+          import -window root "$2"
+          for i in 1 2 3 4 5 6 7 8; do xdotool key F1; sleep 0.6; done
+          # Idle longer than the exit hold, so a stale clock would quit at the first Escape press.
+          sleep 8
+          xdotool keydown Escape
+          held=$(date +%s)
+          wait "$app"
+          test $(($(date +%s) - held)) -ge 6
+          SCENARIO
 
-      - name: "9. Strip with llvm-strip & inspect ELF"
-        shell: bash
-        run: |
-          set -euo pipefail
-          LLVM_BIN="$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin"
-          mkdir -p /tmp/arxumbra_bin
-          "${LLVM_BIN}/llvm-strip" --strip-all -o /tmp/arxumbra_bin/blackscreen target/x86_64-unknown-linux-gnu/release/blackscreen
-          ls -lh target/x86_64-unknown-linux-gnu/release/blackscreen /tmp/arxumbra_bin/blackscreen
-          "${LLVM_BIN}/llvm-size" /tmp/arxumbra_bin/blackscreen
-          readelf -d /tmp/arxumbra_bin/blackscreen | grep -E "NEEDED|RELRSZ|RELASZ|PLTRELSZ"
-          ldd /tmp/arxumbra_bin/blackscreen || true
-          "${LLVM_BIN}/llvm-readobj" --file-headers /tmp/arxumbra_bin/blackscreen | head -n 30
+      - name: "7. PGO: instrumented build"
+        run: cargo build --release --locked --config 'target.x86_64-unknown-linux-gnu.rustflags=["-Cprofile-generate=/tmp/pgo"]'
 
-      - name: "10. Headless Xvfb + Lavapipe live smoke test"
-        shell: bash
+      - name: "8. PGO: training run + merge"
         run: |
-          set -euo pipefail
-          python3 - << 'PY'
-          import os, shutil, socket, subprocess, time
-          import numpy as np
-          from PIL import Image
-          XDG = "/tmp/xdg_ci_r31"
-          shutil.rmtree(XDG, ignore_errors=True)
-          os.makedirs(XDG, mode=0o700, exist_ok=True)
-          os.makedirs("dist", exist_ok=True)
-          xvfb = subprocess.Popen(["Xvfb", ":99", "-screen", "0", "1920x1080x24", "-nolisten", "tcp"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-          time.sleep(0.8)
-          env = os.environ.copy()
-          env.pop("WAYLAND_DISPLAY", None)
-          env["DISPLAY"] = ":99"
-          env["XDG_RUNTIME_DIR"] = XDG
-          for icd in ["/usr/share/vulkan/icd.d/lvp_icd.x86_64.json", "/usr/share/vulkan/icd.d/lvp_icd.json"]:
-              if os.path.exists(icd):
-                  env["VK_ICD_FILENAMES"] = icd
-                  break
-          env["LIBGL_ALWAYS_SOFTWARE"] = "1"
-          stderr_path = "/tmp/r31_ci_stderr.log"
-          stderr_f = open(stderr_path, "wb")
-          t0 = time.monotonic()
-          app = subprocess.Popen(["/tmp/arxumbra_bin/blackscreen"], env=env, stdout=subprocess.DEVNULL, stderr=stderr_f)
-          sock = os.path.join(XDG, "Linux-Subsystem-for-Arxumbra")
-          lat = None
-          for _ in range(400):
-              if os.path.exists(sock):
-                  try:
-                      s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                      s.connect(sock)
-                      s.close()
-                      lat = (time.monotonic() - t0) * 1000.0
-                      break
-                  except OSError:
-                      pass
-              if app.poll() is not None:
-                  break
-              time.sleep(0.01)
-          if lat is None:
-              stderr_f.flush()
-              print(f"APP_RC={app.poll()}")
-              with open(stderr_path, "r", errors="replace") as sf:
-                  print(sf.read()[:2000])
-              raise SystemExit(1)
-          print(f"TEST_SOCKET_LATENCY: {lat:.2f} ms")
-          def cap(path):
-              subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "x11grab", "-video_size", "1920x1080", "-i", ":99", "-frames:v", "1", path], check=True)
-              return np.array(Image.open(path).convert("RGB"))
-          time.sleep(5.0)
-          img = cap("dist/blackscreen_r31_live_xvfb.png")
-          if img[0:620, 0:440].mean() < 15.0:
-              subprocess.run(["xdotool", "key", "F1"], env=env, check=True)
-              time.sleep(2.0)
-              img = cap("dist/blackscreen_r31_live_xvfb.png")
-          right_mean = img[:, 450:].mean()
-          print(f"TEST_PANEL_METRICS: panel_mean={img[0:620,0:440].mean():.2f} right_mean={right_mean:.4f}")
-          assert right_mean < 1.0
-          subprocess.run(["xdotool", "keydown", "Escape"], env=env, check=True)
-          time.sleep(0.3)
-          subprocess.run(["xdotool", "keyup", "Escape"], env=env, check=True)
-          time.sleep(1.0)
-          assert app.poll() is None
-          print("TEST5a_PASS")
-          t_esc = time.monotonic()
-          subprocess.run(["xdotool", "keydown", "Escape"], env=env, check=True)
-          rc = None
-          while time.monotonic() - t_esc < 32.0:
-              rc = app.poll()
-              if rc is not None:
-                  break
-              time.sleep(0.2)
-          subprocess.run(["xdotool", "keyup", "Escape"], env=env, check=False)
-          assert rc == 0, f"exit_code={rc}"
-          print(f"TEST5b_PASS exit_code=0 elapsed={time.monotonic()-t_esc:.2f}s")
-          stderr_f.close()
-          assert os.path.getsize(stderr_path) == 0
-          print("STDERR_BYTES=0")
-          xvfb.terminate()
-          xvfb.wait()
-          PY
+          xvfb-run -a -s "-screen 0 1920x1080x24" sh /tmp/scenario.sh target/x86_64-unknown-linux-gnu/release/blackscreen /tmp/train.png
+          /opt/llvm/bin/llvm-profdata merge -o /tmp/pgo.profdata /tmp/pgo
 
-      - name: "11. Package release tarballs & SHA256SUMS.txt"
-        shell: bash
+      - name: "9. PGO: optimized build (fat LTO, relocations kept for BOLT)"
+        run: cargo build --release --locked --config 'target.x86_64-unknown-linux-gnu.rustflags=["-Cprofile-use=/tmp/pgo.profdata","-Clink-arg=-Wl,--emit-relocs"]'
+
+      - name: "10. BOLT: instrument, train, rewrite, strip"
         run: |
-          set -euo pipefail
+          /opt/llvm/bin/llvm-bolt target/x86_64-unknown-linux-gnu/release/blackscreen \
+            -instrument -instrumentation-file=/tmp/bolt.fdata -o /tmp/blackscreen.instrumented
+          xvfb-run -a -s "-screen 0 1920x1080x24" sh /tmp/scenario.sh /tmp/blackscreen.instrumented /tmp/train.png
+          /opt/llvm/bin/llvm-bolt target/x86_64-unknown-linux-gnu/release/blackscreen \
+            -data=/tmp/bolt.fdata -o /tmp/blackscreen.bolt \
+            -reorder-blocks=ext-tsp -reorder-functions=cdsort \
+            -split-functions -split-all-cold -split-eh \
+            -icf=all -peepholes=all -jump-tables=aggressive -indirect-call-promotion=all \
+            -dyno-stats
           mkdir -p dist
-          tar -czf dist/blackscreen-remaster31-linux-x86_64.tar.gz -C /tmp/arxumbra_bin blackscreen
-          tar -czf dist/blackscreen-remaster31-src.tar.gz --exclude='./target' --exclude='./.git' --exclude='./dist' -C . .
-          (cd dist && sha256sum *.tar.gz > SHA256SUMS.txt)
-          ls -lh dist
-          cat dist/SHA256SUMS.txt
+          /opt/llvm/bin/llvm-strip --strip-all -o dist/blackscreen /tmp/blackscreen.bolt
 
-      - name: "12. Upload release artifacts"
-        uses: actions/upload-artifact@v4
+      - name: "11. Verify the shipped binary"
+        run: |
+          elf="$(/opt/llvm/bin/llvm-readelf -d dist/blackscreen)"
+          echo "$elf"
+          case "$elf" in
+            *libgcc_s*|*libstdc++*|*libunwind.so*) echo "unexpected runtime library"; exit 1 ;;
+          esac
+          xvfb-run -a -s "-screen 0 1920x1080x24" sh /tmp/scenario.sh dist/blackscreen dist/blackscreen.png
+          cat /tmp/stderr.log
+          test ! -s /tmp/stderr.log
+          # The menu must be on screen right after start, before any key is pressed.
+          convert dist/blackscreen.png -crop 400x500+0+0 -format '%[fx:mean*255]' info: | awk '{ print "menu brightness", $1; exit !($1 > 5) }'
+
+      - name: "12. Package"
+        run: |
+          bsdtar -czf dist/blackscreen-linux-x86_64.tar.gz -C dist blackscreen
+          cd dist
+          sha256sum blackscreen-linux-x86_64.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: "13. Upload"
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: arxumbra-v0.31.0-linux-x86_64
           path: |
-            dist/blackscreen-remaster31-linux-x86_64.tar.gz
-            dist/blackscreen-remaster31-src.tar.gz
+            dist/blackscreen-linux-x86_64.tar.gz
             dist/SHA256SUMS.txt
-            dist/blackscreen_r31_live_xvfb.png
-          if-no-files-found: warn
+            dist/blackscreen.png
+          if-no-files-found: error
           retention-days: 30

@@ -1,34 +1,31 @@
 [package]
 name = "Subsystem-for-Arxumbra"
-version = "0.30.0"
+version = "0.31.0"
 edition = "2024"
 
-[features]
-default = []
-Compositor = ["dep:wayland-backend", "dep:smallvec"]
-Application = ["dep:bevy", "dep:wayland-backend-dlopen"]
-Entry-point = ["Compositor", "Application"]
-
 [dependencies]
-wayland-backend = { git = "https://github.com/Smithay/wayland-rs.git", tag = "release-2026-03-30", default-features = false, optional = true }
-smallvec = { version = "1.9", default-features = false, features = ["union", "const_generics", "const_new"], optional = true }
-bevy = { version = "=0.20.1", default-features = false, optional = true, features = [
+# Pulled in by bevy_asset only; "pure" keeps C and assembly out of the build.
+blake3 = { version = "1", default-features = false, features = ["pure"] }
+wayland-backend = { git = "https://github.com/Smithay/wayland-rs.git", tag = "release-2026-03-30", default-features = false }
+# Only selects winit's backends for Bevy: libwayland/libX11 are loaded at run time, no client-side decorations.
+winit = { version = "0.30.13", default-features = false, features = ["wayland", "wayland-dlopen", "x11"] }
+
+[dependencies.bevy]
+git = "https://github.com/bevyengine/bevy.git"
+tag = "v0.20.1"
+default-features = false
+features = [
     "std",
-    "multi_threaded",
     "bevy_asset",
     "bevy_camera",
     "bevy_color",
     "bevy_core_pipeline",
     "bevy_image",
     "bevy_render",
-    "bevy_shader",
     "bevy_sprite",
     "bevy_sprite_render",
     "bevy_window",
     "bevy_winit",
     "ktx2",
     "zstd_rust",
-    "wayland",
-    "x11",
-] }
-wayland-backend-dlopen = { package = "wayland-backend", version = "=0.3.17", default-features = false, optional = true, features = ["dlopen"] }
+]
