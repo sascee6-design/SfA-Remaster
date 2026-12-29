@@ -107,7 +107,8 @@ jobs:
           SCENARIO
 
       - name: "7. PGO: instrumented build"
-        run: cargo build --release --locked --config 'target.x86_64-unknown-linux-gnu.rustflags=["-Cprofile-generate=/tmp/pgo"]'
+        # The prebuilt profiler_builtins drags the sysroot `core` into build-std (E0152), so link LLVM's own profile runtime.
+        run: cargo build --release --locked --config 'target.x86_64-unknown-linux-gnu.rustflags=["-Cprofile-generate=/tmp/pgo","-Zno-profiler-runtime","-Clink-arg=-fprofile-generate"]'
 
       - name: "8. PGO: training run + merge"
         run: |
