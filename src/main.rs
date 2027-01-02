@@ -40,22 +40,23 @@ struct Slot {
     face: u8,
 }
 
-const SLOTS: [Slot; 15] = [
+const SLOTS: [Slot; 16] = [
     Slot { image: Some(0), text: None, x: 7680, y: 4320, w: 15360, h: 8640, font: 0, z: 0.0, align: 0, face: 0 },
     Slot { image: Some(1), text: None, x: 7680, y: 2157, w: 15360, h: 4314, font: 0, z: 1.0, align: 0, face: 0 },
     Slot { image: Some(2), text: None, x: 1705, y: 1604, w: 2654, h: 2558, font: 0, z: 2.0, align: 0, face: 0 },
-    Slot { image: None, text: Some("Laboratory"), x: 3366, y: 1604, w: 12424, h: 0, font: 360, z: 5.0, align: 1, face: 0 },
-    Slot { image: None, text: Some("Distill your ideas into projects of your own making, from raw thought to finished craft"), x: 3337, y: 2450, w: 12424, h: 0, font: 150, z: 5.0, align: 1, face: 0 },
-    Slot { image: Some(3), text: None, x: 4331, y: 2860, w: 1807, h: 237, font: 0, z: 3.0, align: 0, face: 0 },
-    Slot { image: Some(6), text: None, x: 3569, y: 2860, w: 147, h: 147, font: 0, z: 4.0, align: 0, face: 0 },
-    Slot { image: None, text: Some("Operating System"), x: 3676, y: 2860, w: 1807, h: 0, font: 88, z: 5.0, align: 1, face: 0 },
-    Slot { image: Some(4), text: None, x: 6799, y: 2860, w: 2377, h: 237, font: 0, z: 3.0, align: 0, face: 0 },
-    Slot { image: Some(7), text: None, x: 5749, y: 2860, w: 147, h: 147, font: 0, z: 4.0, align: 0, face: 0 },
-    Slot { image: None, text: Some("Command Line Interface"), x: 5856, y: 2860, w: 2377, h: 0, font: 88, z: 5.0, align: 1, face: 0 },
-    Slot { image: Some(5), text: None, x: 9521, y: 2860, w: 2344, h: 237, font: 0, z: 3.0, align: 0, face: 0 },
-    Slot { image: Some(8), text: None, x: 8488, y: 2860, w: 147, h: 147, font: 0, z: 4.0, align: 0, face: 0 },
-    Slot { image: None, text: Some("Graphical User Interface"), x: 8595, y: 2860, w: 2344, h: 0, font: 88, z: 5.0, align: 1, face: 0 },
+    Slot { image: None, text: Some("Laboratory"), x: 3366, y: 1460, w: 12424, h: 0, font: 360, z: 5.0, align: 1, face: 0 },
+    Slot { image: None, text: Some("Distill your ideas into projects of your own making, from raw thought to finished craft"), x: 3337, y: 2200, w: 12424, h: 0, font: 150, z: 5.0, align: 1, face: 0 },
+    Slot { image: Some(3), text: None, x: 4828, y: 2680, w: 2801, h: 367, font: 0, z: 3.0, align: 0, face: 0 },
+    Slot { image: Some(6), text: None, x: 3647, y: 2680, w: 228, h: 228, font: 0, z: 4.0, align: 0, face: 0 },
+    Slot { image: None, text: Some("Operating System"), x: 3812, y: 2680, w: 2801, h: 0, font: 136, z: 5.0, align: 1, face: 0 },
+    Slot { image: Some(4), text: None, x: 8211, y: 2680, w: 3684, h: 367, font: 0, z: 3.0, align: 0, face: 0 },
+    Slot { image: Some(7), text: None, x: 6583, y: 2680, w: 228, h: 228, font: 0, z: 4.0, align: 0, face: 0 },
+    Slot { image: None, text: Some("Command Line Interface"), x: 6749, y: 2680, w: 3684, h: 0, font: 136, z: 5.0, align: 1, face: 0 },
+    Slot { image: Some(5), text: None, x: 12009, y: 2680, w: 3633, h: 367, font: 0, z: 3.0, align: 0, face: 0 },
+    Slot { image: Some(8), text: None, x: 10409, y: 2680, w: 228, h: 228, font: 0, z: 4.0, align: 0, face: 0 },
+    Slot { image: None, text: Some("Graphical User Interface"), x: 10574, y: 2680, w: 3633, h: 0, font: 136, z: 5.0, align: 1, face: 0 },
     Slot { image: Some(9), text: None, x: 13519, y: 3507, w: 1801, h: 536, font: 0, z: 4.0, align: 0, face: 0 },
+    Slot { image: None, text: Some("Launch"), x: 13708, y: 3507, w: 1200, h: 0, font: 100, z: 6.0, align: 0, face: 0 },
 ];
 
 #[derive(Component)]
