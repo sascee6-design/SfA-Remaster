@@ -87,7 +87,7 @@ jobs:
           bsdtar -czf dist/blackscreen-linux-x86_64.tar.gz -C dist blackscreen
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: arxumbra-0.0.0.0.0.0-s0-rc2-linux-x86_64
+          name: arxumbra-0.0.0.0.0.0-s0-rc3-linux-x86_64
           path: dist/blackscreen-linux-x86_64.tar.gz
           if-no-files-found: error
           retention-days: 30

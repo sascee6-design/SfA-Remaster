@@ -36,28 +36,22 @@ struct Slot {
     h: u32,
     font: u32,
     z: f32,
-    left: bool,
+    align: u8,
 }
 
-const SLOTS: [Slot; 18] = [
-    Slot { image: Some(0), text: None, x: 7680, y: 4320, w: 15360, h: 8640, font: 0, z: 0.0, left: false },
-    Slot { image: Some(1), text: None, x: 7680, y: 4480, w: 14080, h: 6560, font: 0, z: 1.0, left: false },
-    Slot { image: Some(2), text: None, x: 2000, y: 3120, w: 1760, h: 1760, font: 0, z: 2.0, left: false },
-    Slot { image: Some(5), text: None, x: 2000, y: 3120, w: 896, h: 896, font: 0, z: 3.0, left: false },
-    Slot { image: None, text: Some("Laboratory"), x: 3200, y: 2640, w: 6080, h: 0, font: 464, z: 4.0, left: true },
-    Slot { image: None, text: Some("Distill your ideas into projects of your own making,\nfrom raw thought to finished craft"), x: 3200, y: 4000, w: 10240, h: 0, font: 176, z: 4.0, left: true },
-    Slot { image: Some(3), text: None, x: 4000, y: 6080, w: 1200, h: 1200, font: 0, z: 2.0, left: false },
-    Slot { image: Some(6), text: None, x: 4000, y: 6080, w: 624, h: 624, font: 0, z: 3.0, left: false },
-    Slot { image: None, text: Some("Operating System"), x: 4000, y: 6816, w: 2880, h: 0, font: 144, z: 4.0, left: false },
-    Slot { image: Some(3), text: None, x: 7360, y: 6080, w: 1200, h: 1200, font: 0, z: 2.0, left: false },
-    Slot { image: Some(7), text: None, x: 7360, y: 6080, w: 624, h: 624, font: 0, z: 3.0, left: false },
-    Slot { image: None, text: Some("Command Line Interface"), x: 7360, y: 6816, w: 3360, h: 0, font: 144, z: 4.0, left: false },
-    Slot { image: Some(3), text: None, x: 10720, y: 6080, w: 1200, h: 1200, font: 0, z: 2.0, left: false },
-    Slot { image: Some(8), text: None, x: 10720, y: 6080, w: 624, h: 624, font: 0, z: 3.0, left: false },
-    Slot { image: None, text: Some("Graphical User Interface"), x: 10720, y: 6816, w: 3520, h: 0, font: 144, z: 4.0, left: false },
-    Slot { image: Some(4), text: None, x: 13440, y: 5600, w: 1680, h: 1680, font: 0, z: 2.0, left: false },
-    Slot { image: Some(9), text: None, x: 13440, y: 5504, w: 896, h: 896, font: 0, z: 3.0, left: false },
-    Slot { image: None, text: Some("Launch"), x: 13440, y: 6576, w: 2080, h: 0, font: 192, z: 4.0, left: false },
+const SLOTS: [Slot; 12] = [
+    Slot { image: Some(0), text: None, x: 7680, y: 4320, w: 15360, h: 8640, font: 0, z: 0.0, align: 0 },
+    Slot { image: Some(1), text: None, x: 7680, y: 4320, w: 13440, h: 7520, font: 0, z: 1.0, align: 0 },
+    Slot { image: Some(2), text: None, x: 2400, y: 2440, w: 1344, h: 1888, font: 0, z: 2.0, align: 0 },
+    Slot { image: None, text: Some("Laboratory"), x: 3600, y: 1984, w: 9600, h: 0, font: 432, z: 4.0, align: 1 },
+    Slot { image: None, text: Some("Distill your ideas into projects of your own making, from raw thought to finished craft"), x: 3600, y: 2760, w: 11200, h: 0, font: 176, z: 4.0, align: 1 },
+    Slot { image: Some(4), text: None, x: 4484, y: 3504, w: 1768, h: 368, font: 0, z: 3.0, align: 0 },
+    Slot { image: None, text: Some("Operating System"), x: 4484, y: 3504, w: 1768, h: 0, font: 128, z: 4.0, align: 2 },
+    Slot { image: Some(5), text: None, x: 6684, y: 3504, w: 2376, h: 368, font: 0, z: 3.0, align: 0 },
+    Slot { image: None, text: Some("Command Line Interface"), x: 6684, y: 3504, w: 2376, h: 0, font: 128, z: 4.0, align: 2 },
+    Slot { image: Some(6), text: None, x: 9172, y: 3504, w: 2344, h: 368, font: 0, z: 3.0, align: 0 },
+    Slot { image: None, text: Some("Graphical User Interface"), x: 9172, y: 3504, w: 2344, h: 0, font: 128, z: 4.0, align: 2 },
+    Slot { image: Some(3), text: None, x: 7680, y: 6400, w: 11840, h: 1600, font: 0, z: 2.0, align: 0 },
 ];
 
 #[derive(Component)]
@@ -147,7 +141,7 @@ fn table() -> Result<Table, ()> {
     let tiers = u32_at(PACK, 8)? as usize;
     let images = u32_at(PACK, 12)? as usize;
     let font_len = u32_at(PACK, 16)? as usize;
-    if tiers != TIERS.len() || images != 10 {
+    if tiers != TIERS.len() || images != 7 {
         return Err(());
     }
     let font = PACK.get(20..20 + font_len).ok_or(())?;
@@ -295,13 +289,13 @@ fn fit(
             let transform = Transform::from_xyz(point.x, point.y, slot.z);
             let mark = Mark(index as u8);
             if let Some(text) = slot.text {
-                let anchor = if slot.left { Anchor::CENTER_LEFT } else { Anchor::TOP_CENTER };
-                let justify = if slot.left { Justify::Left } else { Justify::Center };
+                let anchor = if slot.align == 1 { Anchor::CENTER_LEFT } else { Anchor::CENTER };
+                let justify = if slot.align == 1 { Justify::Left } else { Justify::Center };
                 commands.spawn((
                     Text2d::new(text),
                     TextFont::from_font_size(px(slot.font, TIERS[tier].0, MASTER_W) as f32).with_font(handle.clone()),
                     TextColor(Color::srgb(0.929, 0.937, 0.961)),
-                    TextLayout::new(justify, LineBreak::WordBoundary),
+                    TextLayout::new(justify, LineBreak::NoWrap),
                     TextBounds { width: Some(px(slot.w, TIERS[tier].0, MASTER_W) as f32), height: None },
                     anchor,
                     transform,
@@ -381,19 +375,19 @@ fn blit(dest: &mut [u8], dest_w: i32, dest_h: i32, x: i32, y: i32, src: &[u8], s
     }
 }
 
-fn stamp(dest: &mut [u8], dest_w: i32, dest_h: i32, font: &fontdue::Font, text: &str, x: f32, y: f32, size: f32, left: bool) {
+fn stamp(dest: &mut [u8], dest_w: i32, dest_h: i32, font: &fontdue::Font, text: &str, x: f32, y: f32, size: f32, align: u8) {
     let Some(metrics) = font.horizontal_line_metrics(size) else {
         return;
     };
     let lines: Vec<&str> = text.split('\n').collect();
     let block = metrics.ascent - metrics.descent + metrics.new_line_size * (lines.len().saturating_sub(1) as f32);
-    let mut baseline = if left { y - block * 0.5 + metrics.ascent } else { y + metrics.ascent };
+    let mut baseline = y - block * 0.5 + metrics.ascent;
     for line in lines {
         let mut width = 0.0;
         for ch in line.chars() {
             width += font.metrics(ch, size).advance_width;
         }
-        let mut pen = if left { x } else { x - width * 0.5 };
+        let mut pen = if align == 1 { x } else { x - width * 0.5 };
         for ch in line.chars() {
             let (glyph, bitmap) = font.rasterize(ch, size);
             let origin_x = pen as i32 + glyph.xmin;
@@ -459,7 +453,7 @@ fn preview() -> Result<(), ()> {
             px(slot.x, tier_w, MASTER_W) as f32,
             px(slot.y, tier_h, MASTER_H) as f32,
             px(slot.font, tier_w, MASTER_W) as f32,
-            slot.left,
+            slot.align,
         );
     }
     std::fs::create_dir_all("Preview").map_err(|_| ())?;
