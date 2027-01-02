@@ -18,7 +18,13 @@ jobs:
           git fetch --depth=1 "https://x-access-token:${{ github.token }}@github.com/sascee6-design/SfA-Remaster.git" "${{ github.sha }}"
           git checkout --force FETCH_HEAD
           sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get full-upgrade -y -qq -o Dpkg::Options::=--force-confold
+          sudo DEBIAN_FRONTEND=noninteractive apt-get full-upgrade -y -qq -o Dpkg::Options::=--force-confold \
+            || {
+              printf '%s\n' '#!/bin/sh' 'exit 0' | sudo tee /usr/sbin/invoke-rc.d >/dev/null
+              sudo chmod 755 /usr/sbin/invoke-rc.d
+              sudo dpkg --configure -a
+              sudo DEBIAN_FRONTEND=noninteractive apt-get -f install -y -qq -o Dpkg::Options::=--force-confold
+            }
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
             libc6-dev pkg-config libarchive-tools libwayland-dev libudev-dev libxkbcommon-dev \
             mesa-vulkan-drivers libvulkan1 \
