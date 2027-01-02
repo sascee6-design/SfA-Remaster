@@ -4,5 +4,4 @@ version = "0.31.0"
 edition = "2024"
 
 [dependencies]
-bevy = { git = "https://github.com/bevyengine/bevy.git", tag = "v0.20.1", default-features = false, features = ["2d", "keyboard", "mouse", "gestures"] }
-
+bevy = { git = "https://github.com/bevyengine/bevy.git", tag = "v0.20.1", default-features = false, features = ["2d", "ktx2", "keyboard"] }
