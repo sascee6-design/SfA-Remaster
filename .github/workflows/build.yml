@@ -7,7 +7,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-26.04
-    timeout-minutes: 90
+    timeout-minutes: 360
     defaults:
       run:
         shell: sh
@@ -42,7 +42,7 @@ jobs:
           cargo test $link -- --test-threads=1
           flags='-Ctarget-cpu=x86-64","-Cforce-frame-pointers=no","-Zlocation-detail=none","-Zshare-generics=no","-Zplt=no","-Zdefault-visibility=hidden","-Ztls-model=local-exec","-Zinline-mir=yes","-Zmir-opt-level=3","-Cllvm-args=-enable-dfa-jump-thread","-Lnative=/opt/llvm-unwind","-Clinker=/opt/llvm/bin/clang","-Clink-arg=--ld-path=/opt/llvm/bin/ld.lld","-Clink-arg=--rtlib=compiler-rt","-Clink-arg=-Wl,-O2,--icf=all","-Clink-arg=-L/usr/lib/x86_64-linux-gnu","-Clink-arg=-lwayland-server'
           std='--config unstable.build-std=["std","panic_abort"] --config unstable.build-std-features=["system-llvm-libunwind"] --config build.target="x86_64-unknown-linux-gnu"'
-          cargo build --release $rel $std --config "build.rustflags=[\"-Cprofile-generate=/tmp/pgo\",\"-Zno-profiler-runtime\",\"-Clink-arg=-fprofile-generate\",\"$flags\"]"
+          cargo build --release $rel --config profile.release.strip='"none"' $std --config "build.rustflags=[\"-Cprofile-generate=/tmp/pgo\",\"-Zno-profiler-runtime\",\"-Clink-arg=-fprofile-generate\",\"$flags\"]"
           export XDG_RUNTIME_DIR=/tmp/xdg
           export VK_LOADER_DRIVERS_SELECT='lvp*'
           unset WAYLAND_DISPLAY
@@ -61,10 +61,10 @@ jobs:
           '
           xvfb-run -a -s "-screen 0 1920x1080x24" sh -c "$scene" sh target/x86_64-unknown-linux-gnu/release/blackscreen /tmp/train.png
           /opt/llvm/bin/llvm-profdata merge -o /tmp/pgo.profdata /tmp/pgo
-          cargo build --release $rel $std --config "build.rustflags=[\"-Cprofile-use=/tmp/pgo.profdata\",\"-Clink-arg=-Wl,--emit-relocs\",\"$flags\"]"
+          cargo build --release $rel --config profile.release.strip='"none"' $std --config "build.rustflags=[\"-Cprofile-use=/tmp/pgo.profdata\",\"-Clink-arg=-Wl,--emit-relocs\",\"$flags\"]"
           /opt/llvm/bin/llvm-bolt target/x86_64-unknown-linux-gnu/release/blackscreen -instrument -instrumentation-file=/tmp/bolt.fdata -o /tmp/blackscreen.instrumented
           xvfb-run -a -s "-screen 0 1920x1080x24" sh -c "$scene" sh /tmp/blackscreen.instrumented /tmp/train.png
-          /opt/llvm/bin/llvm-bolt target/x86_64-unknown-linux-gnu/release/blackscreen -data=/tmp/bolt.fdata -o /tmp/blackscreen.bolt -reorder-blocks=ext-tsp -reorder-functions=cdsort -split-functions -split-all-cold -split-eh -icf=all -peepholes=all -jump-tables=aggressive -indirect-call-promotion=all -dyno-stats
+          /opt/llvm/bin/llvm-bolt target/x86_64-unknown-linux-gnu/release/blackscreen -data=/tmp/bolt.fdata -o /tmp/blackscreen.bolt -reorder-blocks=ext-tsp -reorder-functions=cdsort -split-functions -split-all-cold -split-eh -icf=all -peepholes=all -jump-tables=aggressive -indirect-call-promotion=all -plt=hot -frame-opt=hot -dyno-stats
           mkdir -p dist
           /opt/llvm/bin/llvm-strip --strip-all -o dist/blackscreen /tmp/blackscreen.bolt
           elf=$(/opt/llvm/bin/llvm-readelf -d dist/blackscreen)
