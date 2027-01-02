@@ -4,28 +4,16 @@ version = "0.31.0"
 edition = "2024"
 
 [dependencies]
-# Pulled in by bevy_asset only; "pure" keeps C and assembly out of the build.
-blake3 = { version = "1", default-features = false, features = ["pure"] }
-wayland-backend = { git = "https://github.com/Smithay/wayland-rs.git", tag = "release-2026-03-30", default-features = false }
-# Only selects winit's backends for Bevy: libwayland/libX11 are loaded at run time, no client-side decorations.
-winit = { version = "0.30.13", default-features = false, features = ["wayland", "wayland-dlopen", "x11"] }
+winit = { git = "https://github.com/rust-windowing/winit.git", tag = "v0.30.13", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen", "x11"] }
+wgpu = { git = "https://github.com/gfx-rs/wgpu.git", tag = "v31.0.1", default-features = false, features = ["std", "vulkan", "wgsl"] }
 
-[dependencies.bevy]
-git = "https://github.com/bevyengine/bevy.git"
-tag = "v0.20.1"
-default-features = false
-features = [
-    "std",
-    "bevy_asset",
-    "bevy_camera",
-    "bevy_color",
-    "bevy_core_pipeline",
-    "bevy_image",
-    "bevy_render",
-    "bevy_sprite",
-    "bevy_sprite_render",
-    "bevy_window",
-    "bevy_winit",
-    "ktx2",
-    "zstd_rust",
-]
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"

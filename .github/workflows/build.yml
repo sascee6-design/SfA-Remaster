@@ -30,7 +30,7 @@ jobs:
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get full-upgrade -y -qq -o Dpkg::Options::=--force-confold
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-            libc6-dev libarchive-tools mesa-vulkan-drivers libvulkan1 xvfb xauth xdotool imagemagick \
+            libc6-dev libarchive-tools libwayland-dev mesa-vulkan-drivers libvulkan1 xvfb xauth xdotool imagemagick \
             libx11-6 libx11-xcb1 libxcursor1 libxi6 libxrandr2 libxkbcommon-x11-0
 
       - name: "3. LLVM 23.1.8"
