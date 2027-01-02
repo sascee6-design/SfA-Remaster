@@ -34,7 +34,6 @@ struct Slot {
     x: u32,
     y: u32,
     w: u32,
-    #[allow(dead_code)]
     h: u32,
     font: u32,
     z: f32,
@@ -44,7 +43,7 @@ struct Slot {
 
 const SLOTS: [Slot; 15] = [
     Slot { image: Some(0), text: None, x: 7680, y: 4320, w: 15360, h: 8640, font: 0, z: 0.0, align: 0, face: 0 },
-    Slot { image: Some(1), text: None, x: 7465, y: 2157, w: 14694, h: 4314, font: 0, z: 1.0, align: 0, face: 0 },
+    Slot { image: Some(1), text: None, x: 7680, y: 2157, w: 15360, h: 4314, font: 0, z: 1.0, align: 0, face: 0 },
     Slot { image: Some(2), text: None, x: 1705, y: 1604, w: 2654, h: 2558, font: 0, z: 2.0, align: 0, face: 0 },
     Slot { image: None, text: Some("Laboratory"), x: 3332, y: 756, w: 12424, h: 0, font: 479, z: 5.0, align: 1, face: 0 },
     Slot { image: None, text: Some("Distill your ideas into projects of your own making, from raw thought to finished craft"), x: 3343, y: 1276, w: 12424, h: 0, font: 230, z: 5.0, align: 1, face: 1 },
@@ -318,11 +317,13 @@ fn fit(
                     mark,
                 ));
             } else if let Some(image) = slot.image {
-                let (frame_w, frame_h, image_handle) = &frames[image as usize];
+                let (_, _, image_handle) = &frames[image as usize];
+                let draw_w = px(slot.w, TIERS[tier].0, MASTER_W) as f32;
+                let draw_h = px(slot.h, TIERS[tier].1, MASTER_H) as f32;
                 commands.spawn((
                     Sprite {
                         image: image_handle.clone(),
-                        custom_size: Some(Vec2::new(*frame_w as f32, *frame_h as f32)),
+                        custom_size: Some(Vec2::new(draw_w, draw_h)),
                         ..default()
                     },
                     transform,
@@ -337,9 +338,11 @@ fn fit(
         let Some(image) = slot.image else {
             continue;
         };
-        let (frame_w, frame_h, image_handle) = &frames[image as usize];
+        let draw_w = px(slot.w, TIERS[tier].0, MASTER_W) as f32;
+        let draw_h = px(slot.h, TIERS[tier].1, MASTER_H) as f32;
+        let (_, _, image_handle) = &frames[image as usize];
         sprite.image = image_handle.clone();
-        sprite.custom_size = Some(Vec2::new(*frame_w as f32, *frame_h as f32));
+        sprite.custom_size = Some(Vec2::new(draw_w, draw_h));
         let point = anchor_at(slot.x, slot.y, tier);
         transform.translation = Vec3::new(point.x, point.y, slot.z);
     }
@@ -433,6 +436,24 @@ fn stamp(dest: &mut [u8], dest_w: i32, dest_h: i32, font: &fontdue::Font, text: 
     }
 }
 
+fn fit_image(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Vec<u8> {
+    let mut dst = vec![0; dst_w as usize * dst_h as usize * 4];
+    for y in 0..dst_h {
+        let sy = ((y as u64 * src_h as u64) / dst_h as u64) as usize;
+        let row = sy * src_w as usize;
+        for x in 0..dst_w {
+            let sx = ((x as u64 * src_w as u64) / dst_w as u64) as usize;
+            let si = (row + sx) * 4;
+            let di = (y as usize * dst_w as usize + x as usize) * 4;
+            dst[di] = src[si];
+            dst[di + 1] = src[si + 1];
+            dst[di + 2] = src[si + 2];
+            dst[di + 3] = src[si + 3];
+        }
+    }
+    dst
+}
+
 fn preview() -> Result<(), ()> {
     let table = table()?;
     let (tier_w, tier_h) = TIERS[0];
@@ -442,17 +463,29 @@ fn preview() -> Result<(), ()> {
             continue;
         };
         let (width, height, pixels) = decode(&table, image as usize, 0)?;
+        let draw_w = px(slot.w, tier_w, MASTER_W);
+        let draw_h = px(slot.h, tier_h, MASTER_H);
+        let scaled = if draw_w != width || draw_h != height {
+            Some(fit_image(&pixels, width, height, draw_w, draw_h))
+        } else {
+            None
+        };
+        let (src, sw, sh) = if let Some(image) = scaled.as_ref() {
+            (image.as_slice(), draw_w, draw_h)
+        } else {
+            (pixels.as_slice(), width, height)
+        };
         let center_x = px(slot.x, tier_w, MASTER_W) as i32;
         let center_y = px(slot.y, tier_h, MASTER_H) as i32;
         blit(
             &mut frame,
             tier_w as i32,
             tier_h as i32,
-            center_x - width as i32 / 2,
-            center_y - height as i32 / 2,
-            &pixels,
-            width as i32,
-            height as i32,
+            center_x - sw as i32 / 2,
+            center_y - sh as i32 / 2,
+            src,
+            sw as i32,
+            sh as i32,
         );
     }
     let serif = fontdue::Font::from_bytes(SERIF, fontdue::FontSettings::default()).map_err(|_| ())?;
