@@ -13,7 +13,8 @@ use bevy::window::{PresentMode, PrimaryWindow, WindowResolution};
 const MASTER_W: u32 = 15360;
 const MASTER_H: u32 = 8640;
 const PACK: &[u8] = include_bytes!("embed.bin");
-const KING: &[u8] = include_bytes!("king.ttf");
+const SERIF: &[u8] = include_bytes!("serif.ttf");
+const SANS: &[u8] = include_bytes!("sans.ttf");
 
 const TIERS: [(u32, u32); 9] = [
     (15360, 8640),
@@ -44,17 +45,17 @@ const SLOTS: [Slot; 15] = [
     Slot { image: Some(0), text: None, x: 7680, y: 4320, w: 15360, h: 8640, font: 0, z: 0.0, align: 0, face: 0 },
     Slot { image: Some(1), text: None, x: 7680, y: 2157, w: 15360, h: 4314, font: 0, z: 1.0, align: 0, face: 0 },
     Slot { image: Some(2), text: None, x: 1705, y: 1604, w: 2654, h: 2558, font: 0, z: 2.0, align: 0, face: 0 },
-    Slot { image: None, text: Some("Laboratory"), x: 3366, y: 769, w: 12424, h: 0, font: 315, z: 5.0, align: 1, face: 0 },
-    Slot { image: None, text: Some("Distill your ideas into projects of your own making, from raw thought to finished craft"), x: 3337, y: 1466, w: 12424, h: 0, font: 140, z: 5.0, align: 1, face: 0 },
+    Slot { image: None, text: Some("Laboratory"), x: 3332, y: 756, w: 12424, h: 0, font: 479, z: 5.0, align: 1, face: 0 },
+    Slot { image: None, text: Some("Distill your ideas into projects of your own making, from raw thought to finished craft"), x: 3343, y: 1276, w: 12424, h: 0, font: 230, z: 5.0, align: 1, face: 1 },
     Slot { image: Some(3), text: None, x: 4331, y: 1796, w: 1807, h: 237, font: 0, z: 3.0, align: 0, face: 0 },
     Slot { image: Some(6), text: None, x: 3569, y: 1796, w: 147, h: 147, font: 0, z: 4.0, align: 0, face: 0 },
-    Slot { image: None, text: Some("Operating System"), x: 3676, y: 1796, w: 1807, h: 0, font: 79, z: 5.0, align: 1, face: 0 },
+    Slot { image: None, text: Some("Operating System"), x: 3676, y: 1796, w: 1807, h: 0, font: 124, z: 5.0, align: 1, face: 1 },
     Slot { image: Some(4), text: None, x: 6799, y: 1796, w: 2377, h: 237, font: 0, z: 3.0, align: 0, face: 0 },
     Slot { image: Some(7), text: None, x: 5749, y: 1796, w: 147, h: 147, font: 0, z: 4.0, align: 0, face: 0 },
-    Slot { image: None, text: Some("Command Line Interface"), x: 5856, y: 1796, w: 2377, h: 0, font: 79, z: 5.0, align: 1, face: 0 },
+    Slot { image: None, text: Some("Command Line Interface"), x: 5856, y: 1796, w: 2377, h: 0, font: 124, z: 5.0, align: 1, face: 1 },
     Slot { image: Some(5), text: None, x: 9521, y: 1796, w: 2344, h: 237, font: 0, z: 3.0, align: 0, face: 0 },
     Slot { image: Some(8), text: None, x: 8488, y: 1796, w: 147, h: 147, font: 0, z: 4.0, align: 0, face: 0 },
-    Slot { image: None, text: Some("Graphical User Interface"), x: 8595, y: 1796, w: 2344, h: 0, font: 79, z: 5.0, align: 1, face: 0 },
+    Slot { image: None, text: Some("Graphical User Interface"), x: 8595, y: 1796, w: 2344, h: 0, font: 124, z: 5.0, align: 1, face: 1 },
     Slot { image: Some(9), text: None, x: 14024, y: 3538, w: 1807, h: 599, font: 0, z: 4.0, align: 0, face: 0 },
 ];
 
@@ -273,14 +274,14 @@ fn fit(
     let serif = if let Some(handle) = serif_handle.clone() {
         handle
     } else {
-        let created = fonts.add(Font::from_bytes(KING.to_vec()));
+        let created = fonts.add(Font::from_bytes(SERIF.to_vec()));
         *serif_handle = Some(created.clone());
         created
     };
     let sans = if let Some(handle) = sans_handle.clone() {
         handle
     } else {
-        let created = fonts.add(Font::from_bytes(KING.to_vec()));
+        let created = fonts.add(Font::from_bytes(SANS.to_vec()));
         *sans_handle = Some(created.clone());
         created
     };
@@ -487,8 +488,8 @@ fn preview() -> Result<(), ()> {
             sh as i32,
         );
     }
-    let serif = fontdue::Font::from_bytes(KING, fontdue::FontSettings::default()).map_err(|_| ())?;
-    let sans = fontdue::Font::from_bytes(KING, fontdue::FontSettings::default()).map_err(|_| ())?;
+    let serif = fontdue::Font::from_bytes(SERIF, fontdue::FontSettings::default()).map_err(|_| ())?;
+    let sans = fontdue::Font::from_bytes(SANS, fontdue::FontSettings::default()).map_err(|_| ())?;
     for slot in SLOTS {
         let Some(text) = slot.text else {
             continue;
