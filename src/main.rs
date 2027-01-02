@@ -13,6 +13,8 @@ use bevy::window::{PresentMode, PrimaryWindow, WindowResolution};
 const MASTER_W: u32 = 15360;
 const MASTER_H: u32 = 8640;
 const PACK: &[u8] = include_bytes!("embed.bin");
+const SERIF: &[u8] = include_bytes!("serif.ttf");
+const SANS: &[u8] = include_bytes!("sans.ttf");
 
 const TIERS: [(u32, u32); 9] = [
     (15360, 8640),
@@ -37,24 +39,25 @@ struct Slot {
     font: u32,
     z: f32,
     align: u8,
+    face: u8,
 }
 
 const SLOTS: [Slot; 15] = [
-    Slot { image: Some(0), text: None, x: 7680, y: 4320, w: 15360, h: 8640, font: 0, z: 0.0, align: 0 },
-    Slot { image: Some(1), text: None, x: 7465, y: 2157, w: 14694, h: 4314, font: 0, z: 1.0, align: 0 },
-    Slot { image: Some(2), text: None, x: 1705, y: 1604, w: 2654, h: 2558, font: 0, z: 2.0, align: 0 },
-    Slot { image: None, text: Some("Laboratory"), x: 3366, y: 769, w: 12424, h: 0, font: 315, z: 5.0, align: 1 },
-    Slot { image: None, text: Some("Distill your ideas into projects of your own making, from raw thought to finished craft"), x: 3337, y: 1466, w: 12424, h: 0, font: 140, z: 5.0, align: 1 },
-    Slot { image: Some(3), text: None, x: 4331, y: 1796, w: 1807, h: 237, font: 0, z: 3.0, align: 0 },
-    Slot { image: Some(6), text: None, x: 3569, y: 1796, w: 147, h: 147, font: 0, z: 4.0, align: 0 },
-    Slot { image: None, text: Some("Operating System"), x: 3676, y: 1796, w: 1807, h: 0, font: 79, z: 5.0, align: 1 },
-    Slot { image: Some(4), text: None, x: 6799, y: 1796, w: 2377, h: 237, font: 0, z: 3.0, align: 0 },
-    Slot { image: Some(7), text: None, x: 5749, y: 1796, w: 147, h: 147, font: 0, z: 4.0, align: 0 },
-    Slot { image: None, text: Some("Command Line Interface"), x: 5856, y: 1796, w: 2377, h: 0, font: 79, z: 5.0, align: 1 },
-    Slot { image: Some(5), text: None, x: 9521, y: 1796, w: 2344, h: 237, font: 0, z: 3.0, align: 0 },
-    Slot { image: Some(8), text: None, x: 8488, y: 1796, w: 147, h: 147, font: 0, z: 4.0, align: 0 },
-    Slot { image: None, text: Some("Graphical User Interface"), x: 8595, y: 1796, w: 2344, h: 0, font: 79, z: 5.0, align: 1 },
-    Slot { image: Some(9), text: None, x: 13858, y: 3473, w: 1468, h: 486, font: 0, z: 4.0, align: 0 },
+    Slot { image: Some(0), text: None, x: 7680, y: 4320, w: 15360, h: 8640, font: 0, z: 0.0, align: 0, face: 0 },
+    Slot { image: Some(1), text: None, x: 7465, y: 2157, w: 14694, h: 4314, font: 0, z: 1.0, align: 0, face: 0 },
+    Slot { image: Some(2), text: None, x: 1705, y: 1604, w: 2654, h: 2558, font: 0, z: 2.0, align: 0, face: 0 },
+    Slot { image: None, text: Some("Laboratory"), x: 3332, y: 756, w: 12424, h: 0, font: 479, z: 5.0, align: 1, face: 0 },
+    Slot { image: None, text: Some("Distill your ideas into projects of your own making, from raw thought to finished craft"), x: 3343, y: 1276, w: 12424, h: 0, font: 230, z: 5.0, align: 1, face: 1 },
+    Slot { image: Some(3), text: None, x: 4331, y: 1796, w: 1807, h: 237, font: 0, z: 3.0, align: 0, face: 0 },
+    Slot { image: Some(6), text: None, x: 3569, y: 1796, w: 147, h: 147, font: 0, z: 4.0, align: 0, face: 0 },
+    Slot { image: None, text: Some("Operating System"), x: 3676, y: 1796, w: 1807, h: 0, font: 124, z: 5.0, align: 1, face: 1 },
+    Slot { image: Some(4), text: None, x: 6799, y: 1796, w: 2377, h: 237, font: 0, z: 3.0, align: 0, face: 0 },
+    Slot { image: Some(7), text: None, x: 5749, y: 1796, w: 147, h: 147, font: 0, z: 4.0, align: 0, face: 0 },
+    Slot { image: None, text: Some("Command Line Interface"), x: 5856, y: 1796, w: 2377, h: 0, font: 124, z: 5.0, align: 1, face: 1 },
+    Slot { image: Some(5), text: None, x: 9521, y: 1796, w: 2344, h: 237, font: 0, z: 3.0, align: 0, face: 0 },
+    Slot { image: Some(8), text: None, x: 8488, y: 1796, w: 147, h: 147, font: 0, z: 4.0, align: 0, face: 0 },
+    Slot { image: None, text: Some("Graphical User Interface"), x: 8595, y: 1796, w: 2344, h: 0, font: 124, z: 5.0, align: 1, face: 1 },
+    Slot { image: Some(9), text: None, x: 14024, y: 3538, w: 1807, h: 599, font: 0, z: 4.0, align: 0, face: 0 },
 ];
 
 #[derive(Component)]
@@ -128,6 +131,7 @@ fn u64_at(bytes: &[u8], index: usize) -> Result<u64, ()> {
 }
 
 struct Table {
+    #[allow(dead_code)]
     font: &'static [u8],
     index_at: usize,
     images: usize,
@@ -250,7 +254,8 @@ fn fit(
     mut live: ResMut<Live>,
     mut sprites: Query<(&Mark, &mut Sprite, &mut Transform), Without<Text2d>>,
     mut texts: Query<(&Mark, &mut Transform, &mut TextFont, &mut TextBounds), With<Text2d>>,
-    mut font_handle: Local<Option<Handle<Font>>>,
+    mut serif_handle: Local<Option<Handle<Font>>>,
+    mut sans_handle: Local<Option<Handle<Font>>>,
 ) {
     let Ok(window) = windows.single() else {
         return;
@@ -267,11 +272,18 @@ fn fit(
     let Ok(table) = table() else {
         std::process::exit(1);
     };
-    let handle = if let Some(handle) = font_handle.clone() {
+    let serif = if let Some(handle) = serif_handle.clone() {
         handle
     } else {
-        let created = fonts.add(Font::from_bytes(table.font.to_vec()));
-        *font_handle = Some(created.clone());
+        let created = fonts.add(Font::from_bytes(SERIF.to_vec()));
+        *serif_handle = Some(created.clone());
+        created
+    };
+    let sans = if let Some(handle) = sans_handle.clone() {
+        handle
+    } else {
+        let created = fonts.add(Font::from_bytes(SANS.to_vec()));
+        *sans_handle = Some(created.clone());
         created
     };
     let mut frames = Vec::new();
@@ -294,9 +306,10 @@ fn fit(
             if let Some(text) = slot.text {
                 let anchor = if slot.align == 1 { Anchor::CENTER_LEFT } else { Anchor::CENTER };
                 let justify = if slot.align == 1 { Justify::Left } else { Justify::Center };
+                let chosen = if slot.face == 0 { serif.clone() } else { sans.clone() };
                 commands.spawn((
                     Text2d::new(text),
-                    TextFont::from_font_size(px(slot.font, TIERS[tier].0, MASTER_W) as f32).with_font(handle.clone()),
+                    TextFont::from_font_size(px(slot.font, TIERS[tier].0, MASTER_W) as f32).with_font(chosen),
                     TextColor(Color::srgb(0.929, 0.937, 0.961)),
                     TextLayout::new(justify, LineBreak::NoWrap),
                     TextBounds { width: Some(px(slot.w, TIERS[tier].0, MASTER_W) as f32), height: None },
@@ -442,11 +455,13 @@ fn preview() -> Result<(), ()> {
             height as i32,
         );
     }
-    let font = fontdue::Font::from_bytes(table.font, fontdue::FontSettings::default()).map_err(|_| ())?;
+    let serif = fontdue::Font::from_bytes(SERIF, fontdue::FontSettings::default()).map_err(|_| ())?;
+    let sans = fontdue::Font::from_bytes(SANS, fontdue::FontSettings::default()).map_err(|_| ())?;
     for slot in SLOTS {
         let Some(text) = slot.text else {
             continue;
         };
+        let font = if slot.face == 0 { &serif } else { &sans };
         stamp(
             &mut frame,
             tier_w as i32,
