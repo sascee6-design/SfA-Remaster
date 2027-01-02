@@ -39,19 +39,22 @@ struct Slot {
     align: u8,
 }
 
-const SLOTS: [Slot; 12] = [
+const SLOTS: [Slot; 15] = [
     Slot { image: Some(0), text: None, x: 7680, y: 4320, w: 15360, h: 8640, font: 0, z: 0.0, align: 0 },
-    Slot { image: Some(1), text: None, x: 7680, y: 4320, w: 13440, h: 7520, font: 0, z: 1.0, align: 0 },
-    Slot { image: Some(2), text: None, x: 2400, y: 2440, w: 1344, h: 1888, font: 0, z: 2.0, align: 0 },
-    Slot { image: None, text: Some("Laboratory"), x: 3600, y: 1984, w: 9600, h: 0, font: 432, z: 4.0, align: 1 },
-    Slot { image: None, text: Some("Distill your ideas into projects of your own making, from raw thought to finished craft"), x: 3600, y: 2760, w: 11200, h: 0, font: 176, z: 4.0, align: 1 },
-    Slot { image: Some(4), text: None, x: 4484, y: 3504, w: 1768, h: 368, font: 0, z: 3.0, align: 0 },
-    Slot { image: None, text: Some("Operating System"), x: 4484, y: 3504, w: 1768, h: 0, font: 128, z: 4.0, align: 2 },
-    Slot { image: Some(5), text: None, x: 6684, y: 3504, w: 2376, h: 368, font: 0, z: 3.0, align: 0 },
-    Slot { image: None, text: Some("Command Line Interface"), x: 6684, y: 3504, w: 2376, h: 0, font: 128, z: 4.0, align: 2 },
-    Slot { image: Some(6), text: None, x: 9172, y: 3504, w: 2344, h: 368, font: 0, z: 3.0, align: 0 },
-    Slot { image: None, text: Some("Graphical User Interface"), x: 9172, y: 3504, w: 2344, h: 0, font: 128, z: 4.0, align: 2 },
-    Slot { image: Some(3), text: None, x: 7680, y: 6400, w: 11840, h: 1600, font: 0, z: 2.0, align: 0 },
+    Slot { image: Some(1), text: None, x: 7680, y: 2445, w: 14569, h: 3671, font: 0, z: 1.0, align: 0 },
+    Slot { image: Some(2), text: None, x: 1655, y: 1655, w: 2428, h: 2428, font: 0, z: 2.0, align: 0 },
+    Slot { image: None, text: Some("Laboratory"), x: 3162, y: 988, w: 12424, h: 0, font: 305, z: 5.0, align: 1 },
+    Slot { image: None, text: Some("Distill your ideas into projects of your own making, from raw thought to finished craft"), x: 3162, y: 1299, w: 12424, h: 0, font: 147, z: 5.0, align: 1 },
+    Slot { image: Some(3), text: None, x: 4433, y: 1807, w: 1864, h: 271, font: 0, z: 3.0, align: 0 },
+    Slot { image: Some(6), text: None, x: 3659, y: 1807, w: 158, h: 158, font: 0, z: 4.0, align: 0 },
+    Slot { image: None, text: Some("Operating System"), x: 3784, y: 1807, w: 1864, h: 0, font: 113, z: 5.0, align: 1 },
+    Slot { image: Some(4), text: None, x: 6805, y: 1807, w: 2428, h: 271, font: 0, z: 3.0, align: 0 },
+    Slot { image: Some(7), text: None, x: 5749, y: 1807, w: 158, h: 158, font: 0, z: 4.0, align: 0 },
+    Slot { image: None, text: Some("Command Line Interface"), x: 5873, y: 1807, w: 2428, h: 0, font: 113, z: 5.0, align: 1 },
+    Slot { image: Some(5), text: None, x: 9459, y: 1807, w: 2428, h: 271, font: 0, z: 3.0, align: 0 },
+    Slot { image: Some(8), text: None, x: 8403, y: 1807, w: 158, h: 158, font: 0, z: 4.0, align: 0 },
+    Slot { image: None, text: Some("Graphical User Interface"), x: 8527, y: 1807, w: 2428, h: 0, font: 113, z: 5.0, align: 1 },
+    Slot { image: Some(9), text: None, x: 13835, y: 3484, w: 1423, h: 508, font: 0, z: 4.0, align: 0 },
 ];
 
 #[derive(Component)]
@@ -141,7 +144,7 @@ fn table() -> Result<Table, ()> {
     let tiers = u32_at(PACK, 8)? as usize;
     let images = u32_at(PACK, 12)? as usize;
     let font_len = u32_at(PACK, 16)? as usize;
-    if tiers != TIERS.len() || images != 7 {
+    if tiers != TIERS.len() || images != 10 {
         return Err(());
     }
     let font = PACK.get(20..20 + font_len).ok_or(())?;
