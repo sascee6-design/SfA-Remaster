@@ -55,7 +55,7 @@ const SLOTS: [Slot; 15] = [
     Slot { image: Some(5), text: None, x: 9521, y: 1796, w: 2344, h: 237, font: 0, z: 3.0, align: 0, face: 0 },
     Slot { image: Some(8), text: None, x: 8488, y: 1796, w: 147, h: 147, font: 0, z: 4.0, align: 0, face: 0 },
     Slot { image: None, text: Some("Graphical User Interface"), x: 8595, y: 1796, w: 2344, h: 0, font: 88, z: 5.0, align: 1, face: 0 },
-    Slot { image: Some(9), text: None, x: 14024, y: 3538, w: 1807, h: 599, font: 0, z: 4.0, align: 0, face: 0 },
+    Slot { image: Some(9), text: None, x: 13519, y: 3507, w: 1801, h: 536, font: 0, z: 4.0, align: 0, face: 0 },
 ];
 
 #[derive(Component)]
