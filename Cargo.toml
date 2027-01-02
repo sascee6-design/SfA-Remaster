@@ -4,4 +4,5 @@ version = "0.31.0"
 edition = "2024"
 
 [dependencies]
-Subsystem-for-Arxumbra = { path = "Crates/Subsystem-for-Arxumbra" }
+bevy = { git = "https://github.com/bevyengine/bevy.git", tag = "v0.20.1", default-features = false, features = ["2d", "keyboard", "mouse", "gestures"] }
+

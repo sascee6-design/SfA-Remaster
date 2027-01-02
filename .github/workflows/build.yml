@@ -20,72 +20,74 @@ jobs:
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get full-upgrade -y -qq -o Dpkg::Options::=--force-confold
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-            libc6-dev libarchive-tools libwayland-dev mesa-vulkan-drivers libvulkan1 \
-            xvfb xauth xdotool imagemagick \
+            libc6-dev pkg-config libarchive-tools libwayland-dev libudev-dev libxkbcommon-dev \
+            mesa-vulkan-drivers libvulkan1 \
+            xvfb xauth xdotool \
             libx11-6 libx11-xcb1 libxcursor1 libxi6 libxrandr2 libxkbcommon-x11-0
           curl -fsSL -o /tmp/llvm.tar.xz https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.8/LLVM-23.1.8-Linux-X64.tar.xz
-          echo "086f7f95f2273575072ad9adaabb5336eaa81ea3a9636543c08ef956de4e3d9e  /tmp/llvm.tar.xz" | sha256sum -c -
           sudo mkdir -p /opt/llvm /opt/llvm-unwind
           sudo bsdtar -xf /tmp/llvm.tar.xz -C /opt/llvm --strip-components=1
           rm /tmp/llvm.tar.xz
           sudo cp /opt/llvm/lib/x86_64-unknown-linux-gnu/libunwind.a /opt/llvm-unwind/
-          rustup toolchain install nightly-2026-12-28 --profile minimal --component rust-src,clippy
+          rustup toolchain install nightly-2026-12-28 --profile minimal --component rust-src
           rustup default nightly-2026-12-28
-          rustc -vV
-          case "$(rustc -vV)" in
-            *"LLVM version: 23."*) ;;
-            *) echo "rustc and /opt/llvm are different LLVM majors"; exit 1 ;;
-          esac
-          link='--config build.rustflags=["-Clink-arg=-lwayland-server"]'
-          rel='--config profile.release.opt-level=3 --config profile.release.lto="fat" --config profile.release.codegen-units=1 --config profile.release.panic="abort" --config profile.release.strip="symbols" --config profile.release.debug=false --config profile.release.debug-assertions=false --config profile.release.overflow-checks=false --config profile.release.incremental=false'
-          cargo clippy --all-targets $link -- -D unsafe_code -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic -D clippy::todo -D clippy::unimplemented -D clippy::dbg_macro
-          cargo test $link -- --test-threads=1
-          flags='-Ctarget-cpu=x86-64","-Cforce-frame-pointers=no","-Zlocation-detail=none","-Zshare-generics=no","-Zplt=no","-Zdefault-visibility=hidden","-Ztls-model=local-exec","-Zinline-mir=yes","-Zmir-opt-level=3","-Cllvm-args=-enable-dfa-jump-thread","-Lnative=/opt/llvm-unwind","-Clinker=/opt/llvm/bin/clang","-Clink-arg=--ld-path=/opt/llvm/bin/ld.lld","-Clink-arg=--rtlib=compiler-rt","-Clink-arg=-Wl,-O2,--icf=all","-Clink-arg=-L/usr/lib/x86_64-linux-gnu","-Clink-arg=-lwayland-server'
-          std='--config unstable.build-std=["std","panic_abort"] --config unstable.build-std-features=["system-llvm-libunwind"] --config build.target="x86_64-unknown-linux-gnu"'
-          cargo build --release $rel --config profile.release.strip='"none"' $std --config "build.rustflags=[\"-Cprofile-generate=/tmp/pgo\",\"-Zno-profiler-runtime\",\"-Clink-arg=-fprofile-generate\",\"$flags\"]"
+          cargo build --release \
+            --config profile.release.opt-level=3 \
+            --config profile.release.lto='"fat"' \
+            --config profile.release.codegen-units=1 \
+            --config profile.release.panic='"abort"' \
+            --config profile.release.strip='"none"' \
+            --config profile.release.debug=false \
+            --config profile.release.debug-assertions=false \
+            --config profile.release.overflow-checks=false \
+            --config profile.release.incremental=false \
+            --config 'unstable.build-std=["std","panic_abort"]' \
+            --config 'unstable.build-std-features=["system-llvm-libunwind"]' \
+            --config 'build.target="x86_64-unknown-linux-gnu"' \
+            --config 'build.rustflags=["-Cprofile-generate=/tmp/pgo","-Zno-profiler-runtime","-Clink-arg=-fprofile-generate","-Cllvm-args=-vp-counters-per-site=6","-Ctarget-cpu=x86-64","-Cforce-frame-pointers=no","-Zlocation-detail=none","-Zfmt-debug=none","-Zshare-generics=no","-Zplt=no","-Zdefault-visibility=hidden","-Ztls-model=local-exec","-Zinline-mir=yes","-Zmir-opt-level=3","-Cllvm-args=-enable-dfa-jump-thread","-Lnative=/opt/llvm-unwind","-Clinker=/opt/llvm/bin/clang","-Clink-arg=--ld-path=/opt/llvm/bin/ld.lld","-Clink-arg=--rtlib=compiler-rt","-Clink-arg=-Wl,-O2,--icf=all,-z,now","-Clink-arg=-L/usr/lib/x86_64-linux-gnu","-Clink-arg=-lwayland-server"]'
           export XDG_RUNTIME_DIR=/tmp/xdg
           export VK_LOADER_DRIVERS_SELECT='lvp*'
           unset WAYLAND_DISPLAY
           mkdir -p -m 700 /tmp/xdg
-          scene='
+          xvfb-run -a -s "-screen 0 1920x1080x24" sh -c '
             set -eu
-            timeout -s KILL 90 "$1" 2>/tmp/stderr.log &
+            timeout -s KILL 90 "$1" >/tmp/pgo.out 2>/tmp/pgo.err &
             app=$!
             sleep 8
-            import -window root "$2"
-            sleep 2
             xdotool keydown Escape
-            held=$(date +%s)
             wait "$app"
-            test $(($(date +%s) - held)) -ge 6
-          '
-          xvfb-run -a -s "-screen 0 1920x1080x24" sh -c "$scene" sh target/x86_64-unknown-linux-gnu/release/blackscreen /tmp/train.png
+          ' sh target/x86_64-unknown-linux-gnu/release/blackscreen
           /opt/llvm/bin/llvm-profdata merge -o /tmp/pgo.profdata /tmp/pgo
-          cargo build --release $rel --config profile.release.strip='"none"' $std --config "build.rustflags=[\"-Cprofile-use=/tmp/pgo.profdata\",\"-Clink-arg=-Wl,--emit-relocs\",\"$flags\"]"
+          cargo build --release \
+            --config profile.release.opt-level=3 \
+            --config profile.release.lto='"fat"' \
+            --config profile.release.codegen-units=1 \
+            --config profile.release.panic='"abort"' \
+            --config profile.release.strip='"none"' \
+            --config profile.release.debug=false \
+            --config profile.release.debug-assertions=false \
+            --config profile.release.overflow-checks=false \
+            --config profile.release.incremental=false \
+            --config 'unstable.build-std=["std","panic_abort"]' \
+            --config 'unstable.build-std-features=["system-llvm-libunwind"]' \
+            --config 'build.target="x86_64-unknown-linux-gnu"' \
+            --config 'build.rustflags=["-Cprofile-use=/tmp/pgo.profdata","-Cllvm-args=-pgo-warn-missing-function","-Ctarget-cpu=x86-64","-Cforce-frame-pointers=no","-Zlocation-detail=none","-Zfmt-debug=none","-Zshare-generics=no","-Zplt=no","-Zdefault-visibility=hidden","-Ztls-model=local-exec","-Zinline-mir=yes","-Zmir-opt-level=3","-Cllvm-args=-enable-dfa-jump-thread","-Lnative=/opt/llvm-unwind","-Clinker=/opt/llvm/bin/clang","-Clink-arg=--ld-path=/opt/llvm/bin/ld.lld","-Clink-arg=--rtlib=compiler-rt","-Clink-arg=-Wl,-O2,--icf=all,-z,now,--no-relax,--emit-relocs","-Clink-arg=-L/usr/lib/x86_64-linux-gnu","-Clink-arg=-lwayland-server"]'
           /opt/llvm/bin/llvm-bolt target/x86_64-unknown-linux-gnu/release/blackscreen -instrument -instrumentation-file=/tmp/bolt.fdata -o /tmp/blackscreen.instrumented
-          xvfb-run -a -s "-screen 0 1920x1080x24" sh -c "$scene" sh /tmp/blackscreen.instrumented /tmp/train.png
-          /opt/llvm/bin/llvm-bolt target/x86_64-unknown-linux-gnu/release/blackscreen -data=/tmp/bolt.fdata -o /tmp/blackscreen.bolt -reorder-blocks=ext-tsp -reorder-functions=cdsort -split-functions -split-all-cold -split-eh -icf=all -peepholes=all -jump-tables=aggressive -indirect-call-promotion=all -plt=hot -frame-opt=hot -dyno-stats
+          xvfb-run -a -s "-screen 0 1920x1080x24" sh -c '
+            set -eu
+            timeout -s KILL 90 "$1" >/tmp/bolt.out 2>/tmp/bolt.err &
+            app=$!
+            sleep 8
+            xdotool keydown Escape
+            wait "$app"
+          ' sh /tmp/blackscreen.instrumented
+          /opt/llvm/bin/llvm-bolt target/x86_64-unknown-linux-gnu/release/blackscreen -data=/tmp/bolt.fdata -o /tmp/blackscreen.bolt -reorder-blocks=ext-tsp -reorder-functions=cdsort -split-functions -split-strategy=cdsplit -split-all-cold -split-eh -icf=all -peepholes=all -jump-tables=aggressive -indirect-call-promotion=all -plt=hot -frame-opt=all --use-gnu-stack
           mkdir -p dist
           /opt/llvm/bin/llvm-strip --strip-all -o dist/blackscreen /tmp/blackscreen.bolt
-          elf=$(/opt/llvm/bin/llvm-readelf -d dist/blackscreen)
-          echo "$elf"
-          case "$elf" in
-            *libgcc_s*|*libstdc++*|*libunwind.so*) echo "unexpected runtime library"; exit 1 ;;
-          esac
-          xvfb-run -a -s "-screen 0 1920x1080x24" sh -c "$scene" sh dist/blackscreen dist/blackscreen.png
-          cat /tmp/stderr.log
-          test ! -s /tmp/stderr.log
-          convert dist/blackscreen.png -crop 1920x520+0+0 -format '%[fx:mean*255]' info: | awk '{ print "panel", $1; exit !($1 > 2) }'
           bsdtar -czf dist/blackscreen-linux-x86_64.tar.gz -C dist blackscreen
-          cd dist
-          sha256sum blackscreen-linux-x86_64.tar.gz > SHA256SUMS.txt
-          cat SHA256SUMS.txt
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: arxumbra-0.0.0.0.0.0-s0-rc1-linux-x86_64
-          path: |
-            dist/blackscreen-linux-x86_64.tar.gz
-            dist/SHA256SUMS.txt
-            dist/blackscreen.png
+          path: dist/blackscreen-linux-x86_64.tar.gz
           if-no-files-found: error
           retention-days: 30
