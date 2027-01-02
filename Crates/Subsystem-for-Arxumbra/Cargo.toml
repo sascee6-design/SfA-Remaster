@@ -1,0 +1,8 @@
+[package]
+name = "Subsystem-for-Arxumbra"
+version = "0.31.0"
+edition = "2024"
+
+[dependencies]
+winit = { git = "https://github.com/rust-windowing/winit.git", tag = "v0.30.13", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen", "x11"] }
+wgpu = { git = "https://github.com/gfx-rs/wgpu.git", tag = "v31.0.1", default-features = false, features = ["std", "vulkan", "wgsl"] }

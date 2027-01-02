@@ -1,0 +1,7 @@
+[package]
+name = "blackscreen"
+version = "0.31.0"
+edition = "2024"
+
+[dependencies]
+Subsystem-for-Arxumbra = { path = "Crates/Subsystem-for-Arxumbra" }
